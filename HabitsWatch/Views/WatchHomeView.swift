@@ -138,6 +138,7 @@ private struct WatchHabitPlatterRow: View {
     @State private var justPopped = false
 
     private let holdDuration: Double = 0.21
+    private static let goalMetBadgeColor = Color(.sRGB, red: 0.82, green: 0.82, blue: 0.84, opacity: 1.0)
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -151,7 +152,7 @@ private struct WatchHabitPlatterRow: View {
                     Text(weeklyBadge.text)
                         .font(.system(size: 10, weight: weeklyBadge.isGoalMet ? .semibold : .medium))
                         .monospacedDigit()
-                        .foregroundStyle(weeklyBadge.isGoalMet ? habit.accentColor : Color.secondary)
+                        .foregroundStyle(weeklyBadge.isGoalMet ? Self.goalMetBadgeColor : Color.secondary)
                 }
             }
 
