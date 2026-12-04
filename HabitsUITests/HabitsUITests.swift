@@ -49,4 +49,42 @@ final class HabitsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["3×/wk"].exists)
         XCTAssertTrue(app.staticTexts["Streak"].exists)
     }
+
+    @MainActor
+    func testShortTapDoesNotToggleWhileHoldTogglesRepeatedly() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing"]
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["No habits yet"].waitForExistence(timeout: 5))
+
+        app.buttons["New Habit"].tap()
+        let nameField = app.textFields["e.g., Read 20 pages"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.tap()
+        nameField.typeText("Hydrate")
+        app.buttons["3×"].tap()
+        app.buttons["Save"].tap()
+
+        XCTAssertTrue(app.staticTexts["0/3 wk"].waitForExistence(timeout: 3))
+
+        let todayDay = Calendar.current.component(.day, from: Date())
+        let todayCircle = app.buttons["Day \(todayDay)"]
+        XCTAssertTrue(todayCircle.exists)
+
+        // Short tap (< 0.21s) must NOT toggle completion
+        todayCircle.tap()
+        XCTAssertEqual(todayCircle.value as? String, "Not completed")
+        XCTAssertTrue(app.staticTexts["0/3 wk"].exists)
+
+        // First hold toggles ON
+        todayCircle.press(forDuration: 0.35)
+        XCTAssertTrue(app.staticTexts["1/3 wk"].waitForExistence(timeout: 3))
+        XCTAssertEqual(todayCircle.value as? String, "Completed")
+
+        // Second hold toggles OFF
+        todayCircle.press(forDuration: 0.35)
+        XCTAssertTrue(app.staticTexts["0/3 wk"].waitForExistence(timeout: 3))
+        XCTAssertEqual(todayCircle.value as? String, "Not completed")
+    }
 }

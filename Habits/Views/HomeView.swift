@@ -416,6 +416,7 @@ struct HomeView: View {
     }
 
     private func applyImport(_ payload: HabitsBackupPayload, mode: BackupImportMode) {
+        HapticFeedbackController.shared.prepareNotification()
         do {
             try BackupManager.apply(
                 payload: payload,
@@ -424,9 +425,10 @@ struct HomeView: View {
                 in: modelContext
             )
             HabitWidgetSync.sync(from: modelContext)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            HapticFeedbackController.shared.triggerNotification(.success)
             pendingImportPayload = nil
         } catch {
+            HapticFeedbackController.shared.cancelNotificationPreparation()
             alertMessage = "Could not apply backup: \(error.localizedDescription)"
         }
     }
