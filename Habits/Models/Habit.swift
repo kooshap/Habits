@@ -74,14 +74,14 @@ struct HabitSwatch: Identifiable, Equatable {
 
 enum HabitPalette {
     static let swatches: [HabitSwatch] = [
-        HabitSwatch(name: "Cobalt",     hex: "#2563EB"),
-        HabitSwatch(name: "Indigo",     hex: "#4F46E5"),
-        HabitSwatch(name: "Violet",     hex: "#7C3AED"),
-        HabitSwatch(name: "Rose",       hex: "#DB2777"),
-        HabitSwatch(name: "Coral",      hex: "#E54D37"),
-        HabitSwatch(name: "Amber",      hex: "#D9822B"),
+        HabitSwatch(name: "Cobalt", hex: "#2563EB"),
+        HabitSwatch(name: "Indigo", hex: "#4F46E5"),
+        HabitSwatch(name: "Violet", hex: "#7C3AED"),
+        HabitSwatch(name: "Rose", hex: "#DB2777"),
+        HabitSwatch(name: "Coral", hex: "#E54D37"),
+        HabitSwatch(name: "Amber", hex: "#D9822B"),
         HabitSwatch(name: "Ocean Cyan", hex: "#0891B2"),
-        HabitSwatch(name: "Slate",      hex: "#52525B")
+        HabitSwatch(name: "Slate", hex: "#52525B")
     ]
 
     static var defaultHex: String { swatches[0].hex }
@@ -89,11 +89,12 @@ enum HabitPalette {
     static func color(for hex: String) -> Color {
         let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if normalized == "#52525B" {
-            return Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 1.0)
-                    : UIColor(red: 0.32, green: 0.32, blue: 0.36, alpha: 1.0)
-            })
+            return Color(
+                UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 1.0)
+                        : UIColor(red: 0.32, green: 0.32, blue: 0.36, alpha: 1.0)
+                })
         }
         return Color(hexString: normalized)
     }
@@ -104,13 +105,17 @@ extension Color {
         let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var value: UInt64 = 0
         let scanner = Scanner(string: cleaned)
-        let r, g, b: Double
+        let r: Double
+        let g: Double
+        let b: Double
         if cleaned.count == 6, scanner.scanHexInt64(&value), scanner.isAtEnd {
             r = Double((value >> 16) & 0xFF) / 255.0
             g = Double((value >> 8) & 0xFF) / 255.0
             b = Double(value & 0xFF) / 255.0
         } else {
-            r = 0.15; g = 0.39; b = 0.92
+            r = 0.15
+            g = 0.39
+            b = 0.92
         }
         self.init(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
     }
@@ -175,11 +180,12 @@ enum HabitCalendar {
             guard utf8[index] >= 48 && utf8[index] <= 57 else { return false } // '0'...'9'
         }
         guard let year = Int(key.prefix(4)),
-              let month = Int(key.dropFirst(5).prefix(2)),
-              let day = Int(key.dropFirst(8).prefix(2)),
-              (1900...2100).contains(year),
-              (1...12).contains(month),
-              (1...31).contains(day) else {
+            let month = Int(key.dropFirst(5).prefix(2)),
+            let day = Int(key.dropFirst(8).prefix(2)),
+            (1900...2100).contains(year),
+            (1...12).contains(month),
+            (1...31).contains(day)
+        else {
             return false
         }
         var comps = DateComponents()
@@ -256,7 +262,8 @@ enum HabitCalendar {
         var count = 0
         for offset in 0..<7 {
             if let d = cal.date(byAdding: .day, value: offset, to: weekStart),
-               completedSet.contains(dateKey(for: d, calendar: cal)) {
+                completedSet.contains(dateKey(for: d, calendar: cal))
+            {
                 count += 1
             }
         }
@@ -322,7 +329,8 @@ enum HabitCalendar {
                 var c = 0
                 for i in 0..<7 {
                     if let d = cal.date(byAdding: .day, value: i, to: weekStart),
-                       completedSet.contains(dateKey(for: d, calendar: cal)) {
+                        completedSet.contains(dateKey(for: d, calendar: cal))
+                    {
                         c += 1
                     }
                 }
@@ -343,7 +351,8 @@ enum HabitCalendar {
                 if dayIndexMon > 0 {
                     for i in 0..<dayIndexMon {
                         if let d = cal.date(byAdding: .day, value: i, to: currentWeekStart),
-                           completedSet.contains(dateKey(for: d, calendar: cal)) {
+                            completedSet.contains(dateKey(for: d, calendar: cal))
+                        {
                             c += 1
                         }
                     }
@@ -393,8 +402,9 @@ enum HabitCalendar {
         // Determine how many months back to render (minimum 12 so at least 2 screens of 6-month grids scroll smoothly)
         var monthsCount = 12
         if let earliestKey = habit.completedDates.filter(isValidDateKey).min(),
-           let ey = Int(earliestKey.prefix(4)),
-           let em = Int(earliestKey.dropFirst(5).prefix(2)) {
+            let ey = Int(earliestKey.prefix(4)),
+            let em = Int(earliestKey.dropFirst(5).prefix(2))
+        {
             let diff = (curYear - ey) * 12 + (curMonth - em) + 1
             if diff > monthsCount {
                 // Round up to an even number so the 2-column grid stays symmetrical

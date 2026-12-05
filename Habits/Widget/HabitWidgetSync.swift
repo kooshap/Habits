@@ -43,7 +43,7 @@ enum HabitWidgetSync {
     @MainActor
     static func sync(from context: ModelContext, now: Date = Date()) {
         guard !isRunningTests else { return }
-        let descriptor = FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder, order: .forward)])
+        let descriptor = FetchDescriptor<Habit>()
         guard let fetched = try? context.fetch(descriptor) else { return }
         sync(habits: fetched, now: now)
     }

@@ -2,12 +2,13 @@ import Foundation
 import SwiftData
 import WatchConnectivity
 
+@MainActor
 final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
     static let shared = PhoneWatchSyncController()
 
     private var modelContainer: ModelContainer?
 
-    private static var isRunningTests: Bool {
+    private nonisolated static var isRunningTests: Bool {
         ProcessInfo.processInfo.arguments.contains("-ui-testing")
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
@@ -26,7 +27,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
 
     // MARK: - Pure Snapshot & Mutation Logic
 
-    static func makeWatchSnapshot(
+    nonisolated static func makeWatchSnapshot(
         from habits: [Habit],
         now: Date = Date(),
         calendar: Calendar = HabitCalendar.monday
@@ -51,7 +52,6 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         return HabitWatchSnapshot(updatedAt: now, habits: records)
     }
 
-    @MainActor
     @discardableResult
     static func applyMutation(
         _ mutation: WatchHabitToggleMutation,
@@ -62,7 +62,8 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         }
         let descriptor = FetchDescriptor<Habit>()
         guard let habits = try? context.fetch(descriptor),
-              let target = habits.first(where: { $0.id == mutation.habitID }) else {
+            let target = habits.first(where: { $0.id == mutation.habitID })
+        else {
             return false
         }
 
@@ -77,19 +78,17 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         return true
     }
 
-    @MainActor
     static func currentSnapshotData(
         in context: ModelContext,
         now: Date = Date(),
         calendar: Calendar = HabitCalendar.monday
     ) -> Data? {
-        let descriptor = FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder, order: .forward)])
+        let descriptor = FetchDescriptor<Habit>()
         guard let habits = try? context.fetch(descriptor) else { return nil }
         let snapshot = makeWatchSnapshot(from: habits, now: now, calendar: calendar)
         return try? snapshot.encodedData()
     }
 
-    @MainActor
     static func handleIncomingMutationData(
         _ data: Data,
         in context: ModelContext,
@@ -109,7 +108,6 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         return currentSnapshotData(in: context, now: effectiveNow, calendar: calendar)
     }
 
-    @MainActor
     static func handleIncomingMessage(
         _ message: [String: Any],
         in context: ModelContext?,
@@ -117,34 +115,50 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         calendar: Calendar = HabitCalendar.monday,
         onMutationApplied: ((ModelContext, Date) -> Void)? = nil
     ) -> [String: Any] {
-        guard let context else { return [:] }
         let type = message[HabitWatchConstants.messageTypeKey] as? String
+        let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data
+        guard
+            let snapshotData = handleParsedIncomingMessage(
+                type: type,
+                mutationData: mutationData,
+                in: context,
+                now: now,
+                calendar: calendar,
+                onMutationApplied: onMutationApplied
+            )
+        else {
+            return [:]
+        }
+        return [HabitWatchConstants.replySnapshotDataKey: snapshotData]
+    }
 
-        if type == HabitWatchConstants.messageMutation,
-           let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data {
-            if let snapshotData = handleIncomingMutationData(
+    private static func handleParsedIncomingMessage(
+        type: String?,
+        mutationData: Data?,
+        in context: ModelContext?,
+        now: Date = Date(),
+        calendar: Calendar = HabitCalendar.monday,
+        onMutationApplied: ((ModelContext, Date) -> Void)? = nil
+    ) -> Data? {
+        guard let context else { return nil }
+
+        if type == HabitWatchConstants.messageMutation, let mutationData {
+            return handleIncomingMutationData(
                 mutationData,
                 in: context,
                 now: now,
                 calendar: calendar,
                 onMutationApplied: onMutationApplied
-            ) {
-                return [HabitWatchConstants.replySnapshotDataKey: snapshotData]
-            }
-            return [:]
+            )
         } else if type == HabitWatchConstants.messageRequestSnapshot {
-            if let snapshotData = currentSnapshotData(in: context, now: now, calendar: calendar) {
-                return [HabitWatchConstants.replySnapshotDataKey: snapshotData]
-            }
-            return [:]
+            return currentSnapshotData(in: context, now: now, calendar: calendar)
         } else {
-            return [:]
+            return nil
         }
     }
 
     // MARK: - Outbound Sync to Apple Watch
 
-    @MainActor
     func pushSnapshot(habits: [Habit], now: Date = Date()) {
         guard !Self.isRunningTests, WCSession.isSupported() else { return }
         let session = WCSession.default
@@ -166,7 +180,6 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         }
     }
 
-    @MainActor
     private func handleIncomingMutationData(_ data: Data) -> Data? {
         guard let context = modelContainer?.mainContext else { return nil }
         return Self.handleIncomingMutationData(data, in: context) { ctx, now in
@@ -174,57 +187,79 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         }
     }
 
+    private func handleParsedIncomingMessage(type: String?, mutationData: Data?) -> Data? {
+        Self.handleParsedIncomingMessage(
+            type: type,
+            mutationData: mutationData,
+            in: modelContainer?.mainContext
+        ) { ctx, now in
+            HabitWidgetSync.sync(from: ctx, now: now)
+        }
+    }
+
+    private func pushCurrentSnapshot() {
+        guard let context = modelContainer?.mainContext else { return }
+        let descriptor = FetchDescriptor<Habit>()
+        if let habits = try? context.fetch(descriptor) {
+            pushSnapshot(habits: habits)
+        }
+    }
+
     // MARK: - WCSessionDelegate
 
-    func session(
+    nonisolated func session(
         _ session: WCSession,
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: (any Error)?
     ) {
         guard activationState == .activated else { return }
         Task { @MainActor in
-            guard let context = self.modelContainer?.mainContext else { return }
-            let descriptor = FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder, order: .forward)])
-            if let habits = try? context.fetch(descriptor) {
-                self.pushSnapshot(habits: habits)
-            }
+            self.pushCurrentSnapshot()
         }
     }
 
-    func sessionDidBecomeInactive(_ session: WCSession) {}
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
 
-    func sessionDidDeactivate(_ session: WCSession) {
+    nonisolated func sessionDidDeactivate(_ session: WCSession) {
         session.activate()
     }
 
-    func sessionWatchStateDidChange(_ session: WCSession) {
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         guard session.activationState == .activated else { return }
         Task { @MainActor in
-            guard let context = self.modelContainer?.mainContext else { return }
-            let descriptor = FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder, order: .forward)])
-            if let habits = try? context.fetch(descriptor) {
-                self.pushSnapshot(habits: habits)
-            }
+            self.pushCurrentSnapshot()
         }
     }
 
-    func session(
+    nonisolated func session(
         _ session: WCSession,
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
-        Task { @MainActor in
-            let reply = Self.handleIncomingMessage(
-                message,
-                in: self.modelContainer?.mainContext
-            ) { ctx, now in
-                HabitWidgetSync.sync(from: ctx, now: now)
+        let type = message[HabitWatchConstants.messageTypeKey] as? String
+        let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data
+
+        let snapshotData: Data?
+        if Thread.isMainThread {
+            snapshotData = MainActor.assumeIsolated {
+                self.handleParsedIncomingMessage(type: type, mutationData: mutationData)
             }
-            replyHandler(reply)
+        } else {
+            snapshotData = DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    self.handleParsedIncomingMessage(type: type, mutationData: mutationData)
+                }
+            }
+        }
+
+        if let snapshotData {
+            replyHandler([HabitWatchConstants.replySnapshotDataKey: snapshotData])
+        } else {
+            replyHandler([:])
         }
     }
 
-    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         let type = message[HabitWatchConstants.messageTypeKey] as? String
         let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data
 
@@ -234,7 +269,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         }
     }
 
-    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         let type = userInfo[HabitWatchConstants.messageTypeKey] as? String
         let mutationData = userInfo[HabitWatchConstants.messageMutationDataKey] as? Data
 

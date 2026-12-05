@@ -3,6 +3,7 @@ import SwiftData
 import SwiftUI
 import Testing
 import UIKit
+
 @testable import Habits
 
 @Suite("Apple Watch Sync & Shared Models")
@@ -22,7 +23,7 @@ struct HabitWatchSyncTests {
             completedDates: [
                 "2026-10-01", // Pruned (>14 days old)
                 "2026-11-08", // Retained (14 days ago)
-                "2026-11-22"  // Today
+                "2026-11-22" // Today
             ]
         )
         let first = Habit(
@@ -217,7 +218,10 @@ struct HabitWatchSyncTests {
 
         // WatchHabitPalette: dark Slate match, valid hex, and Cobalt fallback for invalid & 6-char non-hex
         func rgb(_ color: Color) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            var r: CGFloat = 0
+            var g: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
             UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
             return (r, g, b)
         }

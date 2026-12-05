@@ -90,7 +90,8 @@ struct WatchHabitRecord: Codable, Equatable, Identifiable, Sendable {
         var count = 0
         for offset in 0..<7 {
             if let day = calendar.date(byAdding: .day, value: offset, to: weekStart),
-               completedSet.contains(HabitWidgetCalendar.dateKey(for: day, calendar: calendar)) {
+                completedSet.contains(HabitWidgetCalendar.dateKey(for: day, calendar: calendar))
+            {
                 count += 1
             }
         }
@@ -223,13 +224,17 @@ enum WatchHabitPalette {
         let cleaned = normalized.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var value: UInt64 = 0
         let scanner = Scanner(string: cleaned)
-        let r, g, b: Double
+        let r: Double
+        let g: Double
+        let b: Double
         if cleaned.count == 6, scanner.scanHexInt64(&value), scanner.isAtEnd {
             r = Double((value >> 16) & 0xFF) / 255.0
             g = Double((value >> 8) & 0xFF) / 255.0
             b = Double(value & 0xFF) / 255.0
         } else {
-            r = 0.15; g = 0.39; b = 0.92
+            r = 0.15
+            g = 0.39
+            b = 0.92
         }
         return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
     }
@@ -296,7 +301,8 @@ struct WatchHabitStoreEngine: Sendable {
     init(storageDirectoryURL: URL?) {
         self.storageDirectoryURL = storageDirectoryURL
 
-        let cachedSnapshot = Self.loadSnapshot(in: storageDirectoryURL)
+        let cachedSnapshot =
+            Self.loadSnapshot(in: storageDirectoryURL)
             ?? HabitWatchSnapshot(updatedAt: .distantPast, habits: [])
         let cachedPending = Self.loadPendingMutations(in: storageDirectoryURL)
         let merged = HabitWatchMerger.merge(snapshot: cachedSnapshot, pendingMutations: cachedPending)
@@ -395,7 +401,8 @@ struct WatchHabitStoreEngine: Sendable {
 
     static func loadSnapshot(in dir: URL?) -> HabitWatchSnapshot? {
         guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.snapshotFilename),
-              let data = try? Data(contentsOf: fileURL) else {
+            let data = try? Data(contentsOf: fileURL)
+        else {
             return nil
         }
         return HabitWatchSnapshot.decode(from: data)
@@ -403,7 +410,8 @@ struct WatchHabitStoreEngine: Sendable {
 
     static func loadPendingMutations(in dir: URL?) -> [WatchHabitToggleMutation] {
         guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename),
-              let data = try? Data(contentsOf: fileURL) else {
+            let data = try? Data(contentsOf: fileURL)
+        else {
             return []
         }
         return (try? HabitWatchDateCoding.makeDecoder().decode([WatchHabitToggleMutation].self, from: data)) ?? []

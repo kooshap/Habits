@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import Habits
 
 @Suite("Lock Screen Progress Ring Widget")
@@ -173,7 +174,7 @@ struct HabitWidgetTests {
                 "2025-07-08", // Older than 14-day retention window -> pruned
                 "2026-11-07", // 15 days ago -> pruned
                 "2026-11-08", // 14 days ago -> retained
-                "2026-11-22"  // Today -> retained
+                "2026-11-22" // Today -> retained
             ]
         )
         let firstHabit = Habit(

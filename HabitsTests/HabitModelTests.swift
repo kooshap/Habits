@@ -2,21 +2,24 @@ import Foundation
 import SwiftUI
 import Testing
 import UIKit
+
 @testable import Habits
 
 @Suite("Habit Model & Palette")
 struct HabitModelTests {
 
-    @Test("Clamps targetPerWeek into 1...7 on initialization", arguments: [
-        (-10, 1),
-        (0, 1),
-        (1, 1),
-        (3, 3),
-        (6, 6),
-        (7, 7),
-        (8, 7),
-        (99, 7)
-    ])
+    @Test(
+        "Clamps targetPerWeek into 1...7 on initialization",
+        arguments: [
+            (-10, 1),
+            (0, 1),
+            (1, 1),
+            (3, 3),
+            (6, 6),
+            (7, 7),
+            (8, 7),
+            (99, 7)
+        ])
     func clampsTargetPerWeek(raw: Int, expected: Int) {
         let habit = Habit(name: "Exercise", targetPerWeek: raw)
         #expect(habit.targetPerWeek == expected)
@@ -97,7 +100,10 @@ struct HabitModelTests {
     @Test("Color(hexString:) parses valid 6-digit hexes and falls back cleanly on invalid strings")
     func colorHexParsing() {
         func rgb(_ color: Color) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            var r: CGFloat = 0
+            var g: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
             UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
             return (r, g, b)
         }
@@ -138,8 +144,14 @@ struct HabitModelTests {
         let light = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let dark = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
 
-        var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
-        var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+        var lr: CGFloat = 0
+        var lg: CGFloat = 0
+        var lb: CGFloat = 0
+        var la: CGFloat = 0
+        var dr: CGFloat = 0
+        var dg: CGFloat = 0
+        var db: CGFloat = 0
+        var da: CGFloat = 0
         light.getRed(&lr, green: &lg, blue: &lb, alpha: &la)
         dark.getRed(&dr, green: &dg, blue: &db, alpha: &da)
 

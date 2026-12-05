@@ -24,15 +24,17 @@ struct HomeView: View {
     @State private var importSuccessCount = 0
     @State private var alertMessage: String?
 
-    private static let screenBackground = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? .black : .systemBackground
-    })
+    private static let screenBackground = Color(
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : .systemBackground
+        })
 
-    private static let goalMetBadgeColor = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.82, green: 0.82, blue: 0.84, alpha: 1.0) // #D1D1D6
-            : UIColor(red: 0.23, green: 0.23, blue: 0.24, alpha: 1.0) // #3A3A3C
-    })
+    private static let goalMetBadgeColor = Color(
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.82, green: 0.82, blue: 0.84, alpha: 1.0) // #D1D1D6
+                : UIColor(red: 0.23, green: 0.23, blue: 0.24, alpha: 1.0) // #3A3A3C
+        })
 
     private let titleColumnWidth: CGFloat = 110
 
@@ -291,12 +293,14 @@ struct HomeView: View {
                         .lineLimit(1)
 
                     if !habit.isDaily {
-                        Text(weekGoalMet
-                             ? "\(weekDone)/\(habit.targetPerWeek) wk ✓"
-                             : "\(weekDone)/\(habit.targetPerWeek) wk")
-                            .font(.system(size: 10.5, weight: weekGoalMet ? .semibold : .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(weekGoalMet ? Self.goalMetBadgeColor : Color.secondary)
+                        Text(
+                            weekGoalMet
+                                ? "\(weekDone)/\(habit.targetPerWeek) wk ✓"
+                                : "\(weekDone)/\(habit.targetPerWeek) wk"
+                        )
+                        .font(.system(size: 10.5, weight: weekGoalMet ? .semibold : .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(weekGoalMet ? Self.goalMetBadgeColor : Color.secondary)
                     }
                 }
                 .frame(width: titleColumnWidth, alignment: .leading)

@@ -236,8 +236,9 @@ enum HabitWidgetSnapshotStore {
 
     static func load(from fileURL: URL? = defaultSnapshotURL()) -> HabitWidgetSnapshot? {
         guard let fileURL,
-              FileManager.default.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL) else {
+            FileManager.default.fileExists(atPath: fileURL.path),
+            let data = try? Data(contentsOf: fileURL)
+        else {
             return nil
         }
         let decoder = JSONDecoder()

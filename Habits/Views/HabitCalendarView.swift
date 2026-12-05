@@ -8,15 +8,17 @@ struct HabitCalendarView: View {
 
     @State private var scrollController = BottomScrollController()
 
-    private static let tileSurfaceColor = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0) // #141416
-            : UIColor(red: 0.969, green: 0.969, blue: 0.980, alpha: 1.0) // #F7F7FA
-    })
+    private static let tileSurfaceColor = Color(
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0) // #141416
+                : UIColor(red: 0.969, green: 0.969, blue: 0.980, alpha: 1.0) // #F7F7FA
+        })
 
-    private static let screenBackground = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? .black : .systemBackground
-    })
+    private static let screenBackground = Color(
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : .systemBackground
+        })
 
     var body: some View {
         let completedSet = Set(habit.completedDates)

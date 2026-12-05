@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+
 @testable import Habits
 
 enum TestCalendar {
@@ -10,7 +11,10 @@ enum TestCalendar {
 
     static func calendar(timeZoneIdentifier: String) -> Calendar {
         var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: timeZoneIdentifier)!
+        guard let timeZone = TimeZone(identifier: timeZoneIdentifier) else {
+            preconditionFailure("Invalid time zone identifier: \(timeZoneIdentifier)")
+        }
+        cal.timeZone = timeZone
         cal.locale = Locale(identifier: "en_US_POSIX")
         cal.firstWeekday = 2 // Monday
         cal.minimumDaysInFirstWeek = 4
@@ -35,7 +39,10 @@ enum TestCalendar {
         comps.hour = hour
         comps.minute = minute
         comps.second = second
-        return calendar.date(from: comps)!
+        guard let date = calendar.date(from: comps) else {
+            preconditionFailure("Invalid date components: \(comps)")
+        }
+        return date
     }
 }
 

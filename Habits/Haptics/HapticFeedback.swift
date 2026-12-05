@@ -40,9 +40,10 @@ final class HapticFeedbackController {
         now: @escaping () -> Date = Date.init
     ) {
         self.impactGenerator = impactGenerator
-        self.makeViewBoundGenerator = makeViewBoundGenerator ?? { view in
-            UIImpactFeedbackGenerator(style: Self.dayToggleStyle, view: view)
-        }
+        self.makeViewBoundGenerator =
+            makeViewBoundGenerator ?? { view in
+                UIImpactFeedbackGenerator(style: Self.dayToggleStyle, view: view)
+            }
         self.notificationCenter = notificationCenter
         self.now = now
 
@@ -111,7 +112,7 @@ final class HapticFeedbackController {
     private func observe(
         _ name: Notification.Name,
         on center: NotificationCenter,
-        action: @escaping @MainActor (HapticFeedbackController) -> Void
+        action: @escaping @Sendable @MainActor (HapticFeedbackController) -> Void
     ) -> any NSObjectProtocol {
         center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
             if Thread.isMainThread {

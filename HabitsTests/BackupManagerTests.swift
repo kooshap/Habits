@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Testing
+
 @testable import Habits
 
 @Suite("BackupManager Export & Import")
@@ -121,7 +122,7 @@ struct BackupManagerTests {
             in: context
         )
 
-        let fetched = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder)]))
+        let fetched = try context.fetch(FetchDescriptor<Habit>()).sorted { $0.sortOrder < $1.sortOrder }
         #expect(fetched.count == 2)
 
         // "Run" had sortOrder 1, "Guitar" had sortOrder 5; skipped blank entry leaves contiguous 0, 1 sortOrder
@@ -204,7 +205,7 @@ struct BackupManagerTests {
             in: context
         )
 
-        let fetched = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder)]))
+        let fetched = try context.fetch(FetchDescriptor<Habit>()).sorted { $0.sortOrder < $1.sortOrder }
         #expect(fetched.count == 3)
 
         // 1. Matched by ID: preserves existing metadata & sortOrder, unions valid dates
@@ -256,11 +257,12 @@ struct BackupManagerTests {
             exportedAt: Date(),
             habits: [
                 HabitBackupEntry(id: UUID(), name: "  \n ", colorHex: "#2563EB", targetPerWeek: 7, sortOrder: 0, createdAt: Date(), completedDates: []),
-                HabitBackupEntry(id: UUID(), name: "Read", colorHex: "#D9822B", targetPerWeek: 0, sortOrder: 1, createdAt: Date(), completedDates: ["2026-11-21"])
+                HabitBackupEntry(
+                    id: UUID(), name: "Read", colorHex: "#D9822B", targetPerWeek: 0, sortOrder: 1, createdAt: Date(), completedDates: ["2026-11-21"])
             ]
         )
         try BackupManager.apply(payload: incoming, mode: .merge, existingHabits: [], in: context)
-        fetched = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder)]))
+        fetched = try context.fetch(FetchDescriptor<Habit>()).sorted { $0.sortOrder < $1.sortOrder }
         #expect(fetched.count == 1)
         #expect(fetched[0].name == "Read")
         #expect(fetched[0].sortOrder == 0)
@@ -310,7 +312,7 @@ struct BackupManagerTests {
 
         try BackupManager.apply(payload: payload, mode: .merge, existingHabits: [], in: context)
 
-        let fetched = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.sortOrder)]))
+        let fetched = try context.fetch(FetchDescriptor<Habit>()).sorted { $0.sortOrder < $1.sortOrder }
         #expect(fetched.count == 1)
         #expect(fetched[0].id == sharedIncomingID)
         #expect(fetched[0].name == "Run")

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import Habits
 
 @Suite("HabitCalendar & Streak Engine")
@@ -14,15 +15,17 @@ struct HabitCalendarTests {
         #expect(HabitCalendar.dateKey(for: d, calendar: cal) == "2026-01-05")
     }
 
-    @Test("startOfMondayWeek maps every day Mon–Sun back to Monday of that week", arguments: [
-        16, // Monday
-        17, // Tuesday
-        18, // Wednesday
-        19, // Thursday
-        20, // Friday
-        21, // Saturday
-        22  // Sunday
-    ])
+    @Test(
+        "startOfMondayWeek maps every day Mon–Sun back to Monday of that week",
+        arguments: [
+            16, // Monday
+            17, // Tuesday
+            18, // Wednesday
+            19, // Thursday
+            20, // Friday
+            21, // Saturday
+            22 // Sunday
+        ])
     func startOfMondayWeekAcrossWeek(day: Int) {
         let input = TestCalendar.date(2026, 11, day, hour: 18, minute: 45)
         let weekStart = HabitCalendar.startOfMondayWeek(for: input, calendar: cal)
@@ -47,15 +50,16 @@ struct HabitCalendarTests {
         let days = HabitCalendar.rollingDays(count: 7, endingOn: ref, calendar: cal)
 
         #expect(days.count == 7)
-        #expect(days.map(\.key) == [
-            "2026-11-15",
-            "2026-11-16",
-            "2026-11-17",
-            "2026-11-18",
-            "2026-11-19",
-            "2026-11-20",
-            "2026-11-21"
-        ])
+        #expect(
+            days.map(\.key) == [
+                "2026-11-15",
+                "2026-11-16",
+                "2026-11-17",
+                "2026-11-18",
+                "2026-11-19",
+                "2026-11-20",
+                "2026-11-21"
+            ])
         #expect(days.map(\.weekdayLetter) == ["S", "M", "T", "W", "T", "F", "S"])
         #expect(days.map(\.dayNumber) == [15, 16, 17, 18, 19, 20, 21])
         #expect(days.dropLast().allSatisfy { !$0.isToday })
@@ -92,7 +96,7 @@ struct HabitCalendarTests {
             "2026-11-16", // Monday -> included
             "2026-11-19", // Thursday -> included
             "2026-11-22", // Sunday of same week -> included
-            "2026-11-23"  // Next Monday -> excluded
+            "2026-11-23" // Next Monday -> excluded
         ]
         #expect(HabitCalendar.currentWeekCount(completedSet: completed, referenceDate: ref, calendar: cal) == 3)
     }
@@ -105,7 +109,7 @@ struct HabitCalendarTests {
             "2026-11-01", // Included
             "2026-11-05", // Included
             "2026-11-10", // Today -> included
-            "2026-11-11"  // Future day in current month -> excluded
+            "2026-11-11" // Future day in current month -> excluded
         ]
         let progress = HabitCalendar.currentMonthProgress(completedSet: completed, referenceDate: ref, calendar: cal)
         #expect(progress.done == 3)
@@ -179,10 +183,10 @@ struct HabitCalendarTests {
 
         // Current week (Nov 16) + 2 prior weeks (Nov 9, Nov 2) met 3×, week before (Oct 26) had only 2× -> "3 weeks"
         let threeWeeks: Set<String> = [
-            "2026-10-26", "2026-10-28",               // 2/3 -> stops here
+            "2026-10-26", "2026-10-28", // 2/3 -> stops here
             "2026-11-02", "2026-11-04", "2026-11-06", // 3/3
             "2026-11-09", "2026-11-11", "2026-11-14", // 3/3
-            "2026-11-16", "2026-11-18", "2026-11-21"  // 3/3
+            "2026-11-16", "2026-11-18", "2026-11-21" // 3/3
         ]
         #expect(
             HabitCalendar.streakText(for: habit, completedSet: threeWeeks, referenceDate: refSaturday, calendar: cal) == "3 weeks"
@@ -194,7 +198,7 @@ struct HabitCalendarTests {
         let habit = Habit(name: "Run", targetPerWeek: 4)
         let priorTwoWeeks: Set<String> = [
             "2026-11-02", "2026-11-03", "2026-11-05", "2026-11-07", // Week 1: 4/4
-            "2026-11-09", "2026-11-10", "2026-11-12", "2026-11-15"  // Week 2: 4/4
+            "2026-11-09", "2026-11-10", "2026-11-12", "2026-11-15" // Week 2: 4/4
         ]
 
         // Case 1: Today is Monday 2026-11-16 (0 done so far, 7 days remaining including today -> 7 >= 4 reachable)
@@ -273,7 +277,7 @@ struct HabitCalendarTests {
             "2026-06-15",
             "2026-11-01",
             "2026-11-21",
-            "2026-11-25"  // Future date in current month -> should not count in current month stats
+            "2026-11-25" // Future date in current month -> should not count in current month stats
         ]
         let habit = Habit(name: "Code", completedDates: dates)
         let months = HabitCalendar.monthsHistory(
@@ -329,10 +333,11 @@ struct HabitCalendarTests {
         // Spring-forward in America/New_York: Sunday 2026-03-08 (23-hour day)
         let afterSpringForward = TestCalendar.date(2026, 3, 10, hour: 12, in: nyCal)
         let springDays = HabitCalendar.rollingDays(count: 7, endingOn: afterSpringForward, calendar: nyCal)
-        #expect(springDays.map(\.key) == [
-            "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-07",
-            "2026-03-08", "2026-03-09", "2026-03-10"
-        ])
+        #expect(
+            springDays.map(\.key) == [
+                "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-07",
+                "2026-03-08", "2026-03-09", "2026-03-10"
+            ])
         let springWeekStart = HabitCalendar.startOfMondayWeek(for: TestCalendar.date(2026, 3, 8, hour: 12, in: nyCal), calendar: nyCal)
         #expect(HabitCalendar.dateKey(for: springWeekStart, calendar: nyCal) == "2026-03-02")
 
@@ -349,10 +354,11 @@ struct HabitCalendarTests {
         // Fall-back in America/New_York: Sunday 2026-11-01 (25-hour day)
         let afterFallBack = TestCalendar.date(2026, 11, 3, hour: 12, in: nyCal)
         let fallDays = HabitCalendar.rollingDays(count: 7, endingOn: afterFallBack, calendar: nyCal)
-        #expect(fallDays.map(\.key) == [
-            "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31",
-            "2026-11-01", "2026-11-02", "2026-11-03"
-        ])
+        #expect(
+            fallDays.map(\.key) == [
+                "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31",
+                "2026-11-01", "2026-11-02", "2026-11-03"
+            ])
         let fallWeekStart = HabitCalendar.startOfMondayWeek(for: TestCalendar.date(2026, 11, 1, hour: 12, in: nyCal), calendar: nyCal)
         #expect(HabitCalendar.dateKey(for: fallWeekStart, calendar: nyCal) == "2026-10-26")
         #expect(
@@ -408,7 +414,7 @@ struct HabitCalendarTests {
         let refSun = TestCalendar.date(2026, 11, 22)
         let brokenOnSunday: Set<String> = [
             "2026-11-09", "2026-11-11", "2026-11-13", // prior week met 3/3
-            "2026-11-16"                              // only 1 done this week
+            "2026-11-16" // only 1 done this week
         ]
         #expect(HabitCalendar.streakText(for: habit, completedSet: brokenOnSunday, referenceDate: refSun, calendar: cal) == "0 weeks")
 

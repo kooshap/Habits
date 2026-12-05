@@ -93,8 +93,9 @@ final class WatchHabitStore: NSObject {
 
     private func sendMutationToPhone(_ mutation: WatchHabitToggleMutation) {
         guard !isPreviewInstance,
-              WCSession.isSupported(),
-              let mutationData = try? mutation.encodedData() else {
+            WCSession.isSupported(),
+            let mutationData = try? mutation.encodedData()
+        else {
             return
         }
 
@@ -124,9 +125,9 @@ final class WatchHabitStore: NSObject {
         }
     }
 
-    fileprivate func handleActivation(session: WCSession) {
-        isReachable = session.isReachable
-        if let contextData = session.receivedApplicationContext[HabitWatchConstants.contextSnapshotKey] as? Data {
+    fileprivate func handleActivation(isReachable: Bool, contextData: Data?) {
+        self.isReachable = isReachable
+        if let contextData {
             ingestIncomingSnapshotData(contextData)
         }
         // Flush any offline pending mutations queued before activation completed
@@ -156,8 +157,10 @@ private final class SessionDelegateProxy: NSObject, WCSessionDelegate {
         error: (any Error)?
     ) {
         guard activationState == .activated else { return }
+        let reachable = session.isReachable
+        let contextData = session.receivedApplicationContext[HabitWatchConstants.contextSnapshotKey] as? Data
         Task { @MainActor [weak owner] in
-            owner?.handleActivation(session: session)
+            owner?.handleActivation(isReachable: reachable, contextData: contextData)
         }
     }
 

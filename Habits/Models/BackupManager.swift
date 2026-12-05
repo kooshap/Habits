@@ -130,9 +130,11 @@ enum BackupManager {
                 guard !trimmedName.isEmpty else { continue }
                 let cleanDates = sanitizeDates(item.completedDates)
 
-                if let match = byID[item.id] ?? knownHabits.first(where: {
-                    $0.name.compare(trimmedName, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-                }) {
+                if let match = byID[item.id]
+                    ?? knownHabits.first(where: {
+                        $0.name.compare(trimmedName, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                    })
+                {
                     let merged = Set(match.completedDates).union(cleanDates).sorted()
                     match.completedDates = merged
                 } else {
