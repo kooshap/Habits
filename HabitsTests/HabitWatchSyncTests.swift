@@ -3,6 +3,8 @@ import SwiftData
 import SwiftUI
 import Testing
 import UIKit
+import WatchConnectivity
+import os
 
 @testable import Habits
 
@@ -549,5 +551,93 @@ struct HabitWatchSyncTests {
             return fetched.first { $0.id == habitID }?.completedDates ?? []
         }
         #expect(persistedDates == ["2026-11-22"])
+    }
+
+    @Test("HabitWatchSnapshot.orderedHabits sorts by sortOrder and tie-breaks case-insensitively by name")
+    func snapshotOrderedHabitsMatchesEngine() {
+        let h1 = WatchHabitRecord(name: "zeta", sortOrder: 1)
+        let h2 = WatchHabitRecord(name: "Alpha", sortOrder: 1)
+        let h3 = WatchHabitRecord(name: "First", sortOrder: 0)
+        let snapshot = HabitWatchSnapshot(updatedAt: TestCalendar.date(2026, 11, 22), habits: [h1, h2, h3])
+
+        #expect(snapshot.orderedHabits.map(\.id) == [h3.id, h2.id, h1.id])
+
+        let engine = WatchHabitStoreEngine(previewHabits: [h1, h2, h3], referenceDate: snapshot.updatedAt)
+        #expect(engine.orderedHabits == snapshot.orderedHabits)
+    }
+
+    @Test("pushEncodedSnapshotData invokes sendMessage errorHandler safely on a background queue under Swift 6")
+    @MainActor
+    func pushEncodedSnapshotDataBackgroundCallbackSafety() async throws {
+        let payloadData = try HabitWatchSnapshot(
+            updatedAt: TestCalendar.date(2026, 11, 22),
+            habits: [WatchHabitRecord(name: "Read", sortOrder: 0)]
+        ).encodedData()
+
+        // 1. Inactive session is a safe no-op
+        let inactiveSession = MockWatchSession(activationState: .notActivated, isReachable: true)
+        PhoneWatchSyncController.pushEncodedSnapshotData(payloadData, using: inactiveSession)
+        #expect(inactiveSession.updatedContextData == nil)
+        #expect(inactiveSession.sentMessageData == nil)
+
+        // 2. Active but unreachable session updates applicationContext only
+        let unreachableSession = MockWatchSession(activationState: .activated, isReachable: false)
+        PhoneWatchSyncController.pushEncodedSnapshotData(payloadData, using: unreachableSession)
+        #expect(unreachableSession.updatedContextData == payloadData)
+        #expect(unreachableSession.sentMessageData == nil)
+
+        // 3. Active and reachable session delivers context + sendMessage and tolerates background errorHandler execution
+        let reachableSession = MockWatchSession(activationState: .activated, isReachable: true)
+        let ranOffMainThread: Bool = await withCheckedContinuation { continuation in
+            reachableSession.onSendMessage = { errorHandler in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let isBackground = !Thread.isMainThread
+                    errorHandler?(NSError(domain: WCErrorDomain, code: WCError.Code.notReachable.rawValue))
+                    continuation.resume(returning: isBackground)
+                }
+            }
+            PhoneWatchSyncController.pushEncodedSnapshotData(payloadData, using: reachableSession)
+        }
+
+        #expect(ranOffMainThread == true)
+        #expect(reachableSession.updatedContextData == payloadData)
+        #expect(reachableSession.sentMessageData == payloadData)
+    }
+}
+
+private final class MockWatchSession: WatchSessionMessaging {
+    let activationState: WCSessionActivationState
+    let isReachable: Bool
+    private let stateLock = OSAllocatedUnfairLock<(contextData: Data?, messageData: Data?)>(
+        initialState: (nil, nil)
+    )
+    var onSendMessage: ((((any Error) -> Void)?) -> Void)?
+
+    init(activationState: WCSessionActivationState, isReachable: Bool) {
+        self.activationState = activationState
+        self.isReachable = isReachable
+    }
+
+    var updatedContextData: Data? {
+        stateLock.withLock { $0.contextData }
+    }
+
+    var sentMessageData: Data? {
+        stateLock.withLock { $0.messageData }
+    }
+
+    func updateApplicationContext(_ applicationContext: [String: Any]) throws {
+        let data = applicationContext[HabitWatchConstants.contextSnapshotKey] as? Data
+        stateLock.withLock { $0.contextData = data }
+    }
+
+    func sendMessage(
+        _ message: [String: Any],
+        replyHandler: (([String: Any]) -> Void)?,
+        errorHandler: ((any Error) -> Void)?
+    ) {
+        let data = message[HabitWatchConstants.replySnapshotDataKey] as? Data
+        stateLock.withLock { $0.messageData = data }
+        onSendMessage?(errorHandler)
     }
 }

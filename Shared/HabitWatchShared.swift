@@ -127,6 +127,15 @@ struct HabitWatchSnapshot: Codable, Equatable, Sendable {
         self.habits = habits
     }
 
+    var orderedHabits: [WatchHabitRecord] {
+        habits.sorted {
+            if $0.sortOrder != $1.sortOrder {
+                return $0.sortOrder < $1.sortOrder
+            }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
     func summary(
         referenceDate: Date = Date(),
         calendar: Calendar = HabitWidgetCalendar.monday
@@ -298,12 +307,7 @@ struct WatchHabitStoreEngine: Sendable {
     }
 
     var orderedHabits: [WatchHabitRecord] {
-        snapshot.habits.sorted {
-            if $0.sortOrder != $1.sortOrder {
-                return $0.sortOrder < $1.sortOrder
-            }
-            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
+        snapshot.orderedHabits
     }
 
     func summary(

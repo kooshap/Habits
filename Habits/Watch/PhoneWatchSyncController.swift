@@ -3,6 +3,21 @@ import SwiftData
 import WatchConnectivity
 import os
 
+/// Minimal transport seam over `WCSession` mirroring its unannotated Objective-C callback signatures
+/// so outbound Watch sync and off-main-thread callback safety can be unit-tested without live WatchConnectivity.
+protocol WatchSessionMessaging: AnyObject {
+    var activationState: WCSessionActivationState { get }
+    var isReachable: Bool { get }
+    func updateApplicationContext(_ applicationContext: [String: Any]) throws
+    func sendMessage(
+        _ message: [String: Any],
+        replyHandler: (([String: Any]) -> Void)?,
+        errorHandler: ((any Error) -> Void)?
+    )
+}
+
+extension WCSession: WatchSessionMessaging {}
+
 @MainActor
 final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
     static let shared = PhoneWatchSyncController()
@@ -185,9 +200,13 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         }
     }
 
-    private func pushEncodedSnapshotData(_ data: Data) {
-        guard !HabitRuntime.isRunningTests, WCSession.isSupported() else { return }
-        let session = WCSession.default
+    /// Invokes `sendMessage` from a `nonisolated` context so Swift 6 does not infer
+    /// `@MainActor` isolation on WatchConnectivity's unannotated Objective-C `errorHandler` block,
+    /// which executes on a background delegate queue.
+    nonisolated static func pushEncodedSnapshotData(
+        _ data: Data,
+        using session: any WatchSessionMessaging
+    ) {
         guard session.activationState == .activated else { return }
 
         do {
@@ -207,6 +226,11 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
                 }
             )
         }
+    }
+
+    private nonisolated func pushEncodedSnapshotData(_ data: Data) {
+        guard !HabitRuntime.isRunningTests, WCSession.isSupported() else { return }
+        Self.pushEncodedSnapshotData(data, using: WCSession.default)
     }
 
     private nonisolated func syncWidget(from context: ModelContext, now: Date) {
@@ -293,9 +317,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
 
         guard type == HabitWatchConstants.messageMutation, let mutationData else { return }
         if let snapshotData = handleBackgroundMessage(type: type, mutationData: mutationData) {
-            Task { @MainActor in
-                self.pushEncodedSnapshotData(snapshotData)
-            }
+            pushEncodedSnapshotData(snapshotData)
         }
     }
 
@@ -305,9 +327,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
 
         guard type == HabitWatchConstants.messageMutation, let mutationData else { return }
         if let snapshotData = handleBackgroundMessage(type: type, mutationData: mutationData) {
-            Task { @MainActor in
-                self.pushEncodedSnapshotData(snapshotData)
-            }
+            pushEncodedSnapshotData(snapshotData)
         }
     }
 }

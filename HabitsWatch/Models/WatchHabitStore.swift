@@ -40,11 +40,11 @@ final class WatchHabitStore: NSObject {
     }
 
     var orderedHabits: [WatchHabitRecord] {
-        engine.orderedHabits
+        snapshot.orderedHabits
     }
 
     func summary(for date: Date) -> HabitWidgetSummary {
-        engine.summary(for: date)
+        snapshot.summary(referenceDate: date)
     }
 
     // MARK: - User Actions
@@ -70,18 +70,7 @@ final class WatchHabitStore: NSObject {
         }
 
         guard session.isReachable else { return }
-        session.sendMessage(
-            [HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageRequestSnapshot],
-            replyHandler: { [weak self] reply in
-                guard let data = reply[HabitWatchConstants.replySnapshotDataKey] as? Data else { return }
-                Task { @MainActor [weak self] in
-                    self?.ingestIncomingSnapshotData(data)
-                }
-            },
-            errorHandler: { error in
-                HabitsLog.sync.debug("Watch snapshot request failed: \(error.localizedDescription, privacy: .public)")
-            }
-        )
+        Self.sendSnapshotRequest(owner: self)
     }
 
     // MARK: - Connectivity
@@ -104,6 +93,31 @@ final class WatchHabitStore: NSObject {
             return
         }
 
+        Self.sendMutationPayload(mutationData, owner: self)
+    }
+
+    /// Invokes `WCSession.sendMessage` from a `nonisolated` context so Swift 6 does not infer
+    /// `@MainActor` isolation on WatchConnectivity's unannotated Objective-C completion blocks,
+    /// which always execute on a background delegate queue.
+    private nonisolated static func sendSnapshotRequest(owner: WatchHabitStore) {
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { return }
+
+        session.sendMessage(
+            [HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageRequestSnapshot],
+            replyHandler: { [weak owner] reply in
+                guard let data = reply[HabitWatchConstants.replySnapshotDataKey] as? Data else { return }
+                Task { @MainActor [weak owner] in
+                    owner?.ingestIncomingSnapshotData(data)
+                }
+            },
+            errorHandler: { error in
+                HabitsLog.sync.debug("Watch snapshot request failed: \(error.localizedDescription, privacy: .public)")
+            }
+        )
+    }
+
+    private nonisolated static func sendMutationPayload(_ mutationData: Data, owner: WatchHabitStore) {
         let session = WCSession.default
         guard session.activationState == .activated else { return }
 
@@ -115,17 +129,20 @@ final class WatchHabitStore: NSObject {
         if session.isReachable {
             session.sendMessage(
                 payload,
-                replyHandler: { [weak self] reply in
+                replyHandler: { [weak owner] reply in
                     guard let snapshotData = reply[HabitWatchConstants.replySnapshotDataKey] as? Data else { return }
-                    Task { @MainActor [weak self] in
-                        self?.ingestIncomingSnapshotData(snapshotData)
+                    Task { @MainActor [weak owner] in
+                        owner?.ingestIncomingSnapshotData(snapshotData)
                     }
                 },
                 errorHandler: { error in
                     HabitsLog.sync.debug(
                         "Reachable Watch mutation sendMessage failed, falling back to transferUserInfo: \(error.localizedDescription, privacy: .public)"
                     )
-                    session.transferUserInfo(payload)
+                    WCSession.default.transferUserInfo([
+                        HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageMutation,
+                        HabitWatchConstants.messageMutationDataKey: mutationData
+                    ])
                 }
             )
         } else {
