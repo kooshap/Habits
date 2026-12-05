@@ -305,4 +305,164 @@ struct HabitCalendarTests {
         #expect(nov2026?.statsLabel == "2/21")
         #expect(nov2026?.completedDays == [1, 21])
     }
+
+    // MARK: - Date Key Validation, DST, Timezones & Edge Cases
+
+    @Test("isValidDateKey accepts strict Gregorian dates and rejects malformed or impossible calendar dates")
+    func dateKeyValidation() {
+        for valid in ["2024-02-29", "2026-01-01", "2026-12-31", "1999-07-04"] {
+            #expect(HabitCalendar.isValidDateKey(valid), "Expected valid: \(valid)")
+        }
+        for invalid in [
+            "", "bad-date", "2026-1-5", "2026-02-29", "2026-02-31",
+            "2026-04-31", "2026-13-01", "2026-00-10", "0000-00-00",
+            "9999-12-31", "2026/11/21", "2026-11-21T00:00:00Z"
+        ] {
+            #expect(!HabitCalendar.isValidDateKey(invalid), "Expected invalid: \(invalid)")
+        }
+    }
+
+    @Test("rollingDays, startOfMondayWeek, and streakText stay accurate across DST spring-forward and fall-back")
+    func dstTransitionsAccuracy() {
+        let nyCal = TestCalendar.calendar(timeZoneIdentifier: "America/New_York")
+
+        // Spring-forward in America/New_York: Sunday 2026-03-08 (23-hour day)
+        let afterSpringForward = TestCalendar.date(2026, 3, 10, hour: 12, in: nyCal)
+        let springDays = HabitCalendar.rollingDays(count: 7, endingOn: afterSpringForward, calendar: nyCal)
+        #expect(springDays.map(\.key) == [
+            "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-07",
+            "2026-03-08", "2026-03-09", "2026-03-10"
+        ])
+        let springWeekStart = HabitCalendar.startOfMondayWeek(for: TestCalendar.date(2026, 3, 8, hour: 12, in: nyCal), calendar: nyCal)
+        #expect(HabitCalendar.dateKey(for: springWeekStart, calendar: nyCal) == "2026-03-02")
+
+        let daily = Habit(name: "Walk", targetPerWeek: 7)
+        #expect(
+            HabitCalendar.streakText(
+                for: daily,
+                completedSet: ["2026-03-07", "2026-03-08", "2026-03-09", "2026-03-10"],
+                referenceDate: afterSpringForward,
+                calendar: nyCal
+            ) == "4 days"
+        )
+
+        // Fall-back in America/New_York: Sunday 2026-11-01 (25-hour day)
+        let afterFallBack = TestCalendar.date(2026, 11, 3, hour: 12, in: nyCal)
+        let fallDays = HabitCalendar.rollingDays(count: 7, endingOn: afterFallBack, calendar: nyCal)
+        #expect(fallDays.map(\.key) == [
+            "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31",
+            "2026-11-01", "2026-11-02", "2026-11-03"
+        ])
+        let fallWeekStart = HabitCalendar.startOfMondayWeek(for: TestCalendar.date(2026, 11, 1, hour: 12, in: nyCal), calendar: nyCal)
+        #expect(HabitCalendar.dateKey(for: fallWeekStart, calendar: nyCal) == "2026-10-26")
+        #expect(
+            HabitCalendar.streakText(
+                for: daily,
+                completedSet: ["2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03"],
+                referenceDate: afterFallBack,
+                calendar: nyCal
+            ) == "4 days"
+        )
+    }
+
+    @Test("dateKey reflects distinct local calendar dates across timezones for the same instant")
+    func timezoneDateFlip() {
+        let tokyoCal = TestCalendar.calendar(timeZoneIdentifier: "Asia/Tokyo")
+        let laCal = TestCalendar.calendar(timeZoneIdentifier: "America/Los_Angeles")
+        // 2026-11-21 23:30 UTC -> 2026-11-22 08:30 in Tokyo, 2026-11-21 15:30 in Los Angeles
+        let instant = TestCalendar.date(2026, 11, 21, hour: 23, minute: 30, in: cal)
+
+        #expect(HabitCalendar.dateKey(for: instant, calendar: tokyoCal) == "2026-11-22")
+        #expect(HabitCalendar.dateKey(for: instant, calendar: laCal) == "2026-11-21")
+    }
+
+    @Test("Daily streak handles 1-day grace period, ignores future dates, and spans non-leap Feb->Mar")
+    func dailyStreakEdgeCases() {
+        let habit = Habit(name: "Meditate", targetPerWeek: 7)
+        let ref = TestCalendar.date(2026, 11, 21)
+
+        // Yesterday only (today unchecked) -> singular "1 day"
+        #expect(HabitCalendar.streakText(for: habit, completedSet: ["2026-11-20"], referenceDate: ref, calendar: cal) == "1 day")
+
+        // Future date alone does not create a streak
+        #expect(HabitCalendar.streakText(for: habit, completedSet: ["2026-11-22", "2026-11-23"], referenceDate: ref, calendar: cal) == "0 days")
+
+        // Non-leap year: Feb 28 -> Mar 1 2026 is consecutive (2 days)
+        let mar1NonLeap = TestCalendar.date(2026, 3, 1)
+        #expect(HabitCalendar.streakText(for: habit, completedSet: ["2026-02-28", "2026-03-01"], referenceDate: mar1NonLeap, calendar: cal) == "2 days")
+    }
+
+    @Test("Weekly streak handles over-target weeks, Sunday failure, year boundary, and 520-week cap")
+    func weeklyStreakEdgeCases() {
+        let habit = Habit(name: "Gym", targetPerWeek: 3)
+
+        // Over-target completions (5/3 and 7/3) still count as 2 consecutive weeks
+        let refSat = TestCalendar.date(2026, 11, 21)
+        let overTarget: Set<String> = [
+            "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15",
+            "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"
+        ]
+        #expect(HabitCalendar.streakText(for: habit, completedSet: overTarget, referenceDate: refSat, calendar: cal) == "2 weeks")
+
+        // Sunday failure: target 3, only 1 done Mon–Sat (1 + 1 remaining < 3) breaks prior streak -> "0 weeks"
+        let refSun = TestCalendar.date(2026, 11, 22)
+        let brokenOnSunday: Set<String> = [
+            "2026-11-09", "2026-11-11", "2026-11-13", // prior week met 3/3
+            "2026-11-16"                              // only 1 done this week
+        ]
+        #expect(HabitCalendar.streakText(for: habit, completedSet: brokenOnSunday, referenceDate: refSun, calendar: cal) == "0 weeks")
+
+        // Year boundary: week of Mon 2025-12-29 ... Sun 2026-01-04 + prior week Mon 2025-12-22
+        let jan3 = TestCalendar.date(2026, 1, 3)
+        let yearCrossing: Set<String> = [
+            "2025-12-22", "2025-12-24", "2025-12-26",
+            "2025-12-29", "2025-12-31", "2026-01-02"
+        ]
+        #expect(HabitCalendar.streakText(for: habit, completedSet: yearCrossing, referenceDate: jan3, calendar: cal) == "2 weeks")
+
+        // 520-week safety cap terminates cleanly (1 current week + 520 prior weeks = 521 weeks)
+        let weekly1 = Habit(name: "Weekly", targetPerWeek: 1)
+        let currentMon = HabitCalendar.startOfMondayWeek(for: refSat, calendar: cal)
+        var longHistory = Set<String>()
+        for w in 0..<530 {
+            if let d = cal.date(byAdding: .day, value: -7 * w, to: currentMon) {
+                longHistory.insert(HabitCalendar.dateKey(for: d, calendar: cal))
+            }
+        }
+        #expect(HabitCalendar.streakText(for: weekly1, completedSet: longHistory, referenceDate: refSat, calendar: cal) == "521 weeks")
+    }
+
+    @Test("monthsHistory handles 1st-of-month, January year labels, even diffs, future-only dates, and malformed keys safely")
+    func monthsHistoryBadWeatherAndBoundaries() {
+        // 1st of January: current month statsLabel is "1/1", all 11 prior months include "'25" year suffix
+        let jan1 = TestCalendar.date(2026, 1, 1)
+        let janHabit = Habit(name: "Stretch", completedDates: ["2026-01-01"])
+        let janMonths = HabitCalendar.monthsHistory(for: janHabit, completedSet: ["2026-01-01"], referenceDate: jan1, calendar: cal)
+        #expect(janMonths.count == 12)
+        #expect(janMonths.last?.shortTitle == "Jan")
+        #expect(janMonths.last?.statsLabel == "1/1")
+        #expect(janMonths.dropLast().allSatisfy { $0.shortTitle.hasSuffix("'25") })
+
+        // Exact even diff > 12 (Oct 2025 ... Nov 2026 = 14 months) stays 14 (no extra padding)
+        let ref = TestCalendar.date(2026, 11, 21)
+        let evenHabit = Habit(name: "Run", completedDates: ["2025-10-05"])
+        let evenMonths = HabitCalendar.monthsHistory(for: evenHabit, completedSet: ["2025-10-05"], referenceDate: ref, calendar: cal)
+        #expect(evenMonths.count == 14)
+
+        // Future-only completedDates still renders default minimum 12 months
+        let futureHabit = Habit(name: "Future", completedDates: ["2028-06-01"])
+        let futureMonths = HabitCalendar.monthsHistory(for: futureHabit, completedSet: ["2028-06-01"], referenceDate: ref, calendar: cal)
+        #expect(futureMonths.count == 12)
+
+        // Malformed keys ("" and "0000-00-00") neither mask older valid dates nor explode month count
+        let dirtyHabit = Habit(name: "Dirty", completedDates: ["", "0000-00-00", "bad", "2025-09-10"])
+        let dirtyMonths = HabitCalendar.monthsHistory(
+            for: dirtyHabit,
+            completedSet: Set(dirtyHabit.completedDates),
+            referenceDate: ref,
+            calendar: cal
+        )
+        #expect(dirtyMonths.count == 16)
+        #expect(dirtyMonths.first?.year == 2025 && dirtyMonths.first?.month == 8)
+    }
 }

@@ -1,6 +1,8 @@
 import Foundation
 import SwiftData
+import SwiftUI
 import Testing
+import UIKit
 @testable import Habits
 
 @Suite("Apple Watch Sync & Shared Models")
@@ -160,5 +162,340 @@ struct HabitWatchSyncTests {
         )
         #expect(PhoneWatchSyncController.applyMutation(uncheckToday, in: context) == true)
         #expect(habit.completedDates == ["2026-11-21"])
+
+        // Unchecking a date not currently checked is an idempotent no-op
+        #expect(PhoneWatchSyncController.applyMutation(uncheckToday, in: context) == true)
+        #expect(habit.completedDates == ["2026-11-21"])
+
+        // Unknown habitID returns false without modifying existing habits
+        let unknownHabit = WatchHabitToggleMutation(
+            habitID: UUID(),
+            dateKey: "2026-11-22",
+            isCompleted: true
+        )
+        #expect(PhoneWatchSyncController.applyMutation(unknownHabit, in: context) == false)
+        #expect(habit.completedDates == ["2026-11-21"])
+
+        // Malformed or calendar-invalid dateKey returns false without mutating completedDates
+        for badKey in ["", "not-a-date", "2026-02-31", "0000-00-00"] {
+            let badMutation = WatchHabitToggleMutation(habitID: habit.id, dateKey: badKey, isCompleted: true)
+            #expect(PhoneWatchSyncController.applyMutation(badMutation, in: context) == false)
+        }
+        #expect(habit.completedDates == ["2026-11-21"])
+    }
+
+    @Test("WatchHabitRecord invariants, WatchHabitPalette hex parsing, and JSON codec handle edge and bad-weather inputs")
+    func watchRecordPaletteAndCodecEdgeCases() throws {
+        var record = WatchHabitRecord(
+            name: "Swim",
+            colorHex: "#0891B2",
+            targetPerWeek: 99,
+            sortOrder: 1,
+            completedDates: ["2026-11-22", "2026-11-07", "2026-11-08", "2026-11-22"]
+        )
+        #expect(record.targetPerWeek == 7)
+        #expect(record.isDaily)
+        #expect(record.completedDates == ["2026-11-07", "2026-11-08", "2026-11-22"])
+        #expect(WatchHabitRecord(name: "Low", targetPerWeek: 0).targetPerWeek == 1)
+
+        // Exact 14-day boundary drops 15d ago ("2026-11-07") and keeps 14d ago ("2026-11-08")
+        let ref = TestCalendar.date(2026, 11, 22)
+        let pruned14 = record.pruned(keepingDaysBefore: ref, calendar: cal)
+        #expect(pruned14.completedDates == ["2026-11-08", "2026-11-22"])
+        // Minimum 7-day floor when days < 7
+        let prunedFloor = WatchHabitRecord(
+            name: "Floor",
+            completedDates: ["2026-11-14", "2026-11-15", "2026-11-22"]
+        ).pruned(keepingDaysBefore: ref, days: 2, calendar: cal)
+        #expect(prunedFloor.completedDates == ["2026-11-15", "2026-11-22"])
+
+        record.setCompleted(false, on: "2026-11-08")
+        record.setCompleted(true, on: "2026-11-20")
+        #expect(record.completedDates == ["2026-11-07", "2026-11-20", "2026-11-22"])
+        #expect(record.asWidgetRecord.targetPerWeek == 7)
+        #expect(record.asWidgetRecord.completedDates == record.completedDates)
+
+        // WatchHabitPalette: dark Slate match, valid hex, and Cobalt fallback for invalid & 6-char non-hex
+        func rgb(_ color: Color) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (r, g, b)
+        }
+        let slate = rgb(WatchHabitPalette.color(for: "  #52525b "))
+        #expect(abs(slate.r - 0.58) < 0.01 && abs(slate.g - 0.64) < 0.01 && abs(slate.b - 0.72) < 0.01)
+
+        for invalid in ["", "#123", "#GGGGGG", "#12G456"] {
+            let fallback = rgb(WatchHabitPalette.color(for: invalid))
+            #expect(abs(fallback.r - 0.15) < 0.01 && abs(fallback.g - 0.39) < 0.01 && abs(fallback.b - 0.92) < 0.01)
+        }
+
+        // Millisecond round-trip on WatchHabitToggleMutation + legacy whole-second ISO-8601 backwards compatibility
+        let fractionalDate = TestCalendar.date(2026, 11, 22, hour: 10, minute: 0).addingTimeInterval(0.850)
+        let mutation = WatchHabitToggleMutation(
+            habitID: record.id,
+            dateKey: "2026-11-22",
+            isCompleted: true,
+            timestamp: fractionalDate
+        )
+        let encodedMutation = try mutation.encodedData()
+        let encodedString = String(decoding: encodedMutation, as: UTF8.self)
+        #expect(encodedString.contains("2026-11-22T10:00:00.850Z"))
+        let decodedMutation = try #require(WatchHabitToggleMutation.decode(from: encodedMutation))
+        #expect(decodedMutation.id == mutation.id)
+        #expect(decodedMutation.habitID == mutation.habitID)
+        #expect(decodedMutation.dateKey == mutation.dateKey)
+        #expect(decodedMutation.isCompleted == mutation.isCompleted)
+        #expect(abs(decodedMutation.timestamp.timeIntervalSince(mutation.timestamp)) < 0.000_001)
+
+        let legacySnapshotJSON = Data(#"{"habits":[],"updatedAt":"2026-11-22T10:00:00Z","version":1}"#.utf8)
+        let legacyDecoded = HabitWatchSnapshot.decode(from: legacySnapshotJSON)
+        #expect(legacyDecoded != nil)
+        #expect(legacyDecoded?.habits.isEmpty == true)
+
+        // Corrupt/empty payloads return nil safely
+        for corrupt in [Data(), Data("not-json".utf8), Data("{}".utf8)] {
+            #expect(HabitWatchSnapshot.decode(from: corrupt) == nil)
+            #expect(WatchHabitToggleMutation.decode(from: corrupt) == nil)
+        }
+
+        // makeWatchSnapshot empty list & equal sortOrder tie-break by createdAt
+        #expect(PhoneWatchSyncController.makeWatchSnapshot(from: [], now: ref, calendar: cal).habits.isEmpty)
+        let older = Habit(name: "Older", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 100))
+        let newer = Habit(name: "Newer", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 200))
+        let tied = PhoneWatchSyncController.makeWatchSnapshot(from: [newer, older], now: ref, calendar: cal)
+        #expect(tied.habits.map(\.id) == [older.id, newer.id])
+    }
+
+    @Test("HabitWatchMerger handles out-of-order replay, timestamp equality, deleted habits, and duplicate snapshot IDs")
+    func mergerEdgeAndBadWeatherCases() {
+        let idA = UUID()
+        let idB = UUID()
+        let deletedID = UUID()
+        let t1 = Date(timeIntervalSince1970: 1_000)
+        let t2 = Date(timeIntervalSince1970: 2_000)
+        let t3 = Date(timeIntervalSince1970: 3_000)
+
+        let snapshot = HabitWatchSnapshot(
+            updatedAt: t1,
+            habits: [
+                WatchHabitRecord(id: idA, name: "Read", sortOrder: 0, completedDates: []),
+                // Duplicate ID in corrupted snapshot should not crash and latest record wins without duplicating
+                WatchHabitRecord(id: idA, name: "Read", sortOrder: 0, completedDates: ["2026-11-21"]),
+                WatchHabitRecord(id: idB, name: "Walk", sortOrder: 1, completedDates: [])
+            ]
+        )
+
+        // Unsorted mutations: t3 (uncheck) passed BEFORE t2 (check) -> chronological replay leaves unchecked!
+        let mLaterFalse = WatchHabitToggleMutation(habitID: idA, dateKey: "2026-11-22", isCompleted: false, timestamp: t3)
+        let mEarlierTrue = WatchHabitToggleMutation(habitID: idA, dateKey: "2026-11-22", isCompleted: true, timestamp: t2)
+        // Exact equality with snapshot.updatedAt -> considered acknowledged and dropped
+        let mEqualBoundary = WatchHabitToggleMutation(habitID: idB, dateKey: "2026-11-22", isCompleted: true, timestamp: t1)
+        // Orphan mutation for a habit deleted on iPhone -> dropped cleanly
+        let mDeleted = WatchHabitToggleMutation(habitID: deletedID, dateKey: "2026-11-22", isCompleted: true, timestamp: t3)
+
+        let result = HabitWatchMerger.merge(
+            snapshot: snapshot,
+            pendingMutations: [mLaterFalse, mEarlierTrue, mEqualBoundary, mDeleted]
+        )
+
+        #expect(result.mergedSnapshot.habits.count == 2)
+        #expect(result.mergedSnapshot.habits.map(\.id) == [idA, idB])
+        #expect(result.mergedSnapshot.habits[0].completedDates == ["2026-11-21"])
+        #expect(result.mergedSnapshot.habits[1].completedDates.isEmpty)
+        #expect(result.remainingPending == [mEarlierTrue, mLaterFalse])
+
+        // Empty snapshot (all habits deleted on iPhone) drops all pending mutations cleanly
+        let cleared = HabitWatchMerger.merge(
+            snapshot: HabitWatchSnapshot(updatedAt: t2, habits: []),
+            pendingMutations: [mLaterFalse]
+        )
+        #expect(cleared.mergedSnapshot.habits.isEmpty)
+        #expect(cleared.remainingPending.isEmpty)
+    }
+
+    // MARK: - Phase 2: WatchHabitStoreEngine & PhoneWatchSyncController Message Routing
+
+    @Test("WatchHabitStoreEngine coalesces offline toggles, survives relaunch on disk, and recovers from corrupt files")
+    func watchStoreEngineOfflinePersistenceAndRecovery() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watch-engine-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let idA = UUID()
+        let idB = UUID()
+        let baseTime = TestCalendar.date(2026, 11, 22, hour: 9, minute: 0)
+        let initialSnapshot = HabitWatchSnapshot(
+            updatedAt: baseTime,
+            habits: [
+                WatchHabitRecord(id: idB, name: "zeta", sortOrder: 0, completedDates: []),
+                WatchHabitRecord(id: idA, name: "Alpha", sortOrder: 0, completedDates: [])
+            ]
+        )
+
+        var engine = WatchHabitStoreEngine(storageDirectoryURL: tempDir)
+        #expect(engine.ingestIncomingSnapshotData(try initialSnapshot.encodedData()) == true)
+        // Equal sortOrder tie-breaks case-insensitively by name on Watch
+        #expect(engine.orderedHabits.map(\.id) == [idA, idB])
+
+        // Unknown habitID returns nil without queuing mutations
+        #expect(engine.toggleToday(habitID: UUID(), now: baseTime.addingTimeInterval(10), calendar: cal) == nil)
+        #expect(engine.pendingMutations.isEmpty)
+
+        // Rapid offline toggle ON -> OFF -> ON coalesces into a single pending mutation for (idA, today)
+        let tToggle1 = baseTime.addingTimeInterval(60)
+        let tToggle2 = baseTime.addingTimeInterval(65)
+        let tToggle3 = baseTime.addingTimeInterval(70)
+        #expect(engine.toggleToday(habitID: idA, now: tToggle1, calendar: cal)?.newState == true)
+        #expect(engine.toggleToday(habitID: idA, now: tToggle2, calendar: cal)?.newState == false)
+        #expect(engine.toggleToday(habitID: idA, now: tToggle3, calendar: cal)?.newState == true)
+        #expect(engine.pendingMutations.count == 1)
+        #expect(engine.pendingMutations[0].isCompleted == true)
+        #expect(engine.pendingMutations[0].timestamp == tToggle3)
+
+        // Simulate Watch app termination & relaunch while still offline: pending mutation MUST survive!
+        let relaunched = WatchHabitStoreEngine(storageDirectoryURL: tempDir)
+        #expect(relaunched.pendingMutations.count == 1)
+        #expect(relaunched.pendingMutations[0].habitID == idA)
+        #expect(relaunched.pendingMutations[0].isCompleted == true)
+        #expect(relaunched.snapshot.habits.first { $0.id == idA }?.isCompleted(on: "2026-11-22") == true)
+        #expect(relaunched.lastSyncedSnapshotAt == baseTime)
+
+        // Corrupt files on disk recover gracefully to empty store without crashing
+        let corruptDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watch-corrupt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: corruptDir) }
+        try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+        try Data("corrupt-snapshot".utf8).write(to: corruptDir.appendingPathComponent(HabitWatchConstants.snapshotFilename))
+        try Data("corrupt-pending".utf8).write(to: corruptDir.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename))
+
+        let recovered = WatchHabitStoreEngine(storageDirectoryURL: corruptDir)
+        #expect(recovered.snapshot.habits.isEmpty)
+        #expect(recovered.pendingMutations.isEmpty)
+    }
+
+    @Test("WatchHabitStoreEngine rejects stale snapshots even with pending mutations and accepts full deletion from iPhone")
+    func watchStoreEngineStaleRejectionAndEmptySync() throws {
+        let idA = UUID()
+        let idB = UUID()
+        let tBase = TestCalendar.date(2026, 11, 22, hour: 10, minute: 0)
+        let t100 = tBase.addingTimeInterval(100)
+        let t200 = tBase.addingTimeInterval(200)
+        let t250 = tBase.addingTimeInterval(250)
+        let t300 = tBase.addingTimeInterval(300)
+
+        var engine = WatchHabitStoreEngine(storageDirectoryURL: nil)
+
+        // Accept authoritative snapshot at t200 (Habit A already completed on iPhone)
+        let snapshot200 = HabitWatchSnapshot(
+            updatedAt: t200,
+            habits: [
+                WatchHabitRecord(id: idA, name: "Read", sortOrder: 0, completedDates: ["2026-11-22"]),
+                WatchHabitRecord(id: idB, name: "Walk", sortOrder: 1, completedDates: [])
+            ]
+        )
+        #expect(engine.ingestIncomingSnapshotData(try snapshot200.encodedData()) == true)
+
+        // Watch toggles Habit B offline at t250
+        _ = engine.toggleToday(habitID: idB, now: t250, calendar: cal)
+        #expect(engine.pendingMutations.count == 1)
+
+        // Out-of-order stale snapshot from t100 (where Habit A was NOT completed) arrives while pendingMutations is non-empty -> MUST BE IGNORED
+        let stale100 = HabitWatchSnapshot(
+            updatedAt: t100,
+            habits: [
+                WatchHabitRecord(id: idA, name: "Read", sortOrder: 0, completedDates: []),
+                WatchHabitRecord(id: idB, name: "Walk", sortOrder: 1, completedDates: [])
+            ]
+        )
+        #expect(engine.ingestIncomingSnapshotData(try stale100.encodedData()) == false)
+        #expect(engine.snapshot.habits.first { $0.id == idA }?.isCompleted(on: "2026-11-22") == true)
+        #expect(engine.snapshot.habits.first { $0.id == idB }?.isCompleted(on: "2026-11-22") == true)
+
+        // Corrupt incoming data is ignored safely
+        #expect(engine.ingestIncomingSnapshotData(Data("bad".utf8)) == false)
+
+        // Newer snapshot from iPhone at t300 with all habits deleted clears Watch store & pending queue
+        let deletedAll = HabitWatchSnapshot(updatedAt: t300, habits: [])
+        #expect(engine.ingestIncomingSnapshotData(try deletedAll.encodedData()) == true)
+        #expect(engine.snapshot.habits.isEmpty)
+        #expect(engine.pendingMutations.isEmpty)
+    }
+
+    @Test("PhoneWatchSyncController message routing and sub-second Watch->iPhone->Watch round-trip acknowledge mutations cleanly")
+    @MainActor
+    func phoneMessageRoutingAndSubSecondRoundTrip() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+
+        let habit = Habit(name: "Cold shower", sortOrder: 0, completedDates: [])
+        context.insert(habit)
+        try context.save()
+
+        // 1. Nil context or unknown message type returns empty reply safely
+        #expect(PhoneWatchSyncController.handleIncomingMessage([:], in: nil).isEmpty)
+        #expect(
+            PhoneWatchSyncController.handleIncomingMessage(
+                [HabitWatchConstants.messageTypeKey: "unknownType"],
+                in: context
+            ).isEmpty
+        )
+
+        // 2. requestSnapshot returns current SwiftData state
+        let tBase = TestCalendar.date(2026, 11, 22, hour: 10, minute: 0)
+        let initialReply = PhoneWatchSyncController.handleIncomingMessage(
+            [HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageRequestSnapshot],
+            in: context,
+            now: tBase,
+            calendar: cal
+        )
+        let initialData = try #require(initialReply[HabitWatchConstants.replySnapshotDataKey] as? Data)
+
+        var watchEngine = WatchHabitStoreEngine(storageDirectoryURL: nil)
+        #expect(watchEngine.ingestIncomingSnapshotData(initialData) == true)
+        #expect(watchEngine.snapshot.habits.count == 1)
+
+        // 3. Watch toggles with a realistic sub-second timestamp (.850) and sends to iPhone within the same second (.900)
+        let watchTapTime = tBase.addingTimeInterval(5.850)
+        let phoneReceiveTime = tBase.addingTimeInterval(5.900)
+        let rawToggleResult = watchEngine.toggleToday(habitID: habit.id, now: watchTapTime, calendar: cal)
+        let toggleResult = try #require(rawToggleResult)
+        #expect(watchEngine.pendingMutations.count == 1)
+
+        var widgetSyncCount = 0
+        let mutationReply = PhoneWatchSyncController.handleIncomingMessage(
+            [
+                HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageMutation,
+                HabitWatchConstants.messageMutationDataKey: try toggleResult.mutation.encodedData()
+            ],
+            in: context,
+            now: phoneReceiveTime,
+            calendar: cal,
+            onMutationApplied: { _, _ in widgetSyncCount += 1 }
+        )
+
+        #expect(widgetSyncCount == 1)
+        #expect(habit.completedDates == ["2026-11-22"])
+        let replyData = try #require(mutationReply[HabitWatchConstants.replySnapshotDataKey] as? Data)
+
+        // Watch ingests iPhone's reply -> millisecond precision ensures mutation is acknowledged and cleared!
+        #expect(watchEngine.ingestIncomingSnapshotData(replyData) == true)
+        #expect(watchEngine.pendingMutations.isEmpty)
+        #expect(watchEngine.snapshot.habits[0].isCompleted(on: "2026-11-22") == true)
+
+        // 4. Corrupt mutationData does not mutate SwiftData and falls back to returning current snapshot
+        widgetSyncCount = 0
+        let corruptReply = PhoneWatchSyncController.handleIncomingMessage(
+            [
+                HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageMutation,
+                HabitWatchConstants.messageMutationDataKey: Data("corrupt".utf8)
+            ],
+            in: context,
+            now: phoneReceiveTime.addingTimeInterval(10),
+            calendar: cal,
+            onMutationApplied: { _, _ in widgetSyncCount += 1 }
+        )
+        #expect(widgetSyncCount == 0)
+        let fallbackData = try #require(corruptReply[HabitWatchConstants.replySnapshotDataKey] as? Data)
+        #expect(HabitWatchSnapshot.decode(from: fallbackData)?.habits[0].completedDates == ["2026-11-22"])
     }
 }

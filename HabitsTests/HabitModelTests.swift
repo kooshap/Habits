@@ -108,18 +108,33 @@ struct HabitModelTests {
         #expect(abs(parsed.g - (128.0 / 255.0)) < 0.01)
         #expect(abs(parsed.b - 0.0) < 0.01)
 
-        // Malformed hex strings fall back to default Cobalt (~0.15, 0.39, 0.92)
-        for invalid in ["", "#123", "#12345678"] {
+        // Malformed hex strings (including 6-char non-hex) fall back to default Cobalt (~0.15, 0.39, 0.92)
+        for invalid in ["", "#123", "#12345678", "#GGGGGG", "ZZZZZZ", "#12G456"] {
             let fallback = rgb(Color(hexString: invalid))
             #expect(abs(fallback.r - 0.15) < 0.01)
             #expect(abs(fallback.g - 0.39) < 0.01)
             #expect(abs(fallback.b - 0.92) < 0.01)
         }
+
+        // Valid 6-digit hex without leading '#' parses cleanly
+        let noHash = rgb(Color(hexString: "2563EB"))
+        #expect(abs(noHash.r - (37.0 / 255.0)) < 0.01)
+        #expect(abs(noHash.g - (99.0 / 255.0)) < 0.01)
+        #expect(abs(noHash.b - (235.0 / 255.0)) < 0.01)
     }
 
-    @Test("Slate swatch adapts dynamically between light and dark interface styles")
+    @Test("toggle on empty habit and repeated toggles are self-inverse")
+    func toggleEmptyAndRoundTrip() {
+        let habit = Habit(name: "Water")
+        #expect(habit.toggle(dateKey: "2026-11-21") == true)
+        #expect(habit.completedDates == ["2026-11-21"])
+        #expect(habit.toggle(dateKey: "2026-11-21") == false)
+        #expect(habit.completedDates.isEmpty)
+    }
+
+    @Test("Slate swatch adapts dynamically between light and dark interface styles even with whitespace/case")
     func slateDynamicColorAdaptation() {
-        let uiColor = UIColor(HabitPalette.color(for: "#52525b"))
+        let uiColor = UIColor(HabitPalette.color(for: "  #52525b \n"))
         let light = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let dark = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
 

@@ -219,4 +219,130 @@ struct HabitWidgetTests {
         try Data("corrupt-json".utf8).write(to: fileURL, options: .atomic)
         #expect(HabitWidgetSnapshotStore.load(from: fileURL) == nil)
     }
+
+    @Test("Weekly habits on Monday exclude previous Sunday, handle over-target earlier reps, and count first rep today")
+    func weeklyMondayBoundaryAndOverTarget() {
+        // Monday 2026-11-16 (priorWeekKeys is empty; Sunday 2026-11-15 belongs to previous week)
+        let monday = TestCalendar.date(2026, 11, 16)
+        let prevWeekFull = WidgetHabitRecord(
+            targetPerWeek: 2,
+            completedDates: ["2026-11-14", "2026-11-15"]
+        )
+        let mondaySummary = HabitWidgetSummary.compute(from: [prevWeekFull], referenceDate: monday, calendar: cal)
+        #expect(mondaySummary == HabitWidgetSummary(completed: 0, total: 1))
+
+        // First rep logged today on a 3x/wk habit counts as 1/1 done today
+        let firstRepToday = WidgetHabitRecord(targetPerWeek: 3, completedDates: ["2026-11-16"])
+        let firstRepSummary = HabitWidgetSummary.compute(from: [firstRepToday], referenceDate: monday, calendar: cal)
+        #expect(firstRepSummary == HabitWidgetSummary(completed: 1, total: 1))
+        #expect(firstRepSummary.isAllDone)
+
+        // Friday 2026-11-20: weekly 2x habit exceeded target (4 reps Mon–Thu) steps aside when unchecked today;
+        // unchecked daily habit + open weekly habit remain active -> 0/2
+        let friday = TestCalendar.date(2026, 11, 20)
+        let overTargetBanked = WidgetHabitRecord(
+            targetPerWeek: 2,
+            completedDates: ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]
+        )
+        let dailyOpen = WidgetHabitRecord(targetPerWeek: 7, completedDates: [])
+        let weeklyOpen = WidgetHabitRecord(targetPerWeek: 4, completedDates: ["2026-11-16"])
+        let mixed = HabitWidgetSummary.compute(
+            from: [dailyOpen, overTargetBanked, weeklyOpen],
+            referenceDate: friday,
+            calendar: cal
+        )
+        #expect(mixed == HabitWidgetSummary(completed: 0, total: 2))
+    }
+
+    @Test("timelineSchedule handles mid-week weekly-goal banking, nil/empty snapshots, and DST midnight rollover")
+    func timelineScheduleMidWeekNilAndDST() {
+        // Mid-week rollover: Wed 2026-11-18 23:50 -> Thu 2026-11-19 00:00
+        // Weekly 2x habit hits its 2nd rep ON Wednesday -> Wed is 2/2, Thu drops it so only daily remains (0/1)
+        let wedNight = TestCalendar.date(2026, 11, 18, hour: 23, minute: 50)
+        let thuMidnight = TestCalendar.date(2026, 11, 19, hour: 0, minute: 0)
+        let daily = WidgetHabitRecord(targetPerWeek: 7, completedDates: ["2026-11-18"])
+        let weeklyCompletedWed = WidgetHabitRecord(targetPerWeek: 2, completedDates: ["2026-11-16", "2026-11-18"])
+        let midWeekSchedule = HabitWidgetSummary.timelineSchedule(
+            from: HabitWidgetSnapshot(updatedAt: wedNight, habits: [daily, weeklyCompletedWed]),
+            now: wedNight,
+            calendar: cal
+        )
+        #expect(midWeekSchedule.entries[0].summary == HabitWidgetSummary(completed: 2, total: 2))
+        #expect(midWeekSchedule.entries[1].date == thuMidnight)
+        #expect(midWeekSchedule.entries[1].summary == HabitWidgetSummary(completed: 0, total: 1))
+
+        // Nil snapshot and empty snapshot both emit 2 empty entries with reloadAfter == nextMidnight
+        let nilSchedule = HabitWidgetSummary.timelineSchedule(from: nil, now: wedNight, calendar: cal)
+        #expect(nilSchedule.entries.count == 2)
+        #expect(nilSchedule.entries.allSatisfy { $0.summary == .empty })
+        #expect(nilSchedule.reloadAfter == thuMidnight)
+
+        let emptySchedule = HabitWidgetSummary.timelineSchedule(
+            from: HabitWidgetSnapshot(updatedAt: wedNight, habits: []),
+            now: wedNight,
+            calendar: cal
+        )
+        #expect(emptySchedule.entries.allSatisfy { $0.summary == .empty })
+
+        // DST transitions in America/New_York: nextMidnight lands on exact 00:00 local (23h spring, 25h fall)
+        let nyCal = TestCalendar.calendar(timeZoneIdentifier: "America/New_York")
+        let springDay = TestCalendar.date(2026, 3, 8, hour: 0, minute: 0, in: nyCal)
+        let nextAfterSpring = HabitWidgetCalendar.nextMidnight(after: springDay, calendar: nyCal)
+        #expect(HabitWidgetCalendar.dateKey(for: nextAfterSpring, calendar: nyCal) == "2026-03-09")
+        #expect(nyCal.component(.hour, from: nextAfterSpring) == 0)
+        #expect(nextAfterSpring.timeIntervalSince(springDay) == 23 * 3600)
+
+        let fallDay = TestCalendar.date(2026, 11, 1, hour: 0, minute: 0, in: nyCal)
+        let nextAfterFall = HabitWidgetCalendar.nextMidnight(after: fallDay, calendar: nyCal)
+        #expect(HabitWidgetCalendar.dateKey(for: nextAfterFall, calendar: nyCal) == "2026-11-02")
+        #expect(nyCal.component(.hour, from: nextAfterFall) == 0)
+        #expect(nextAfterFall.timeIntervalSince(fallDay) == 25 * 3600)
+    }
+
+    @Test("WidgetHabitRecord clamps/prunes with 7-day floor, makeSnapshot tie-breaks, and SnapshotStore handles bad files")
+    func recordInvariantsStoreOverwriteAndErrors() throws {
+        let raw = WidgetHabitRecord(
+            targetPerWeek: 99,
+            completedDates: ["2026-11-22", "2026-11-10", "2026-11-15", "2026-11-22"]
+        )
+        #expect(raw.targetPerWeek == 7)
+        #expect(raw.completedDates == ["2026-11-10", "2026-11-15", "2026-11-22"])
+        #expect(WidgetHabitRecord(targetPerWeek: -4).targetPerWeek == 1)
+
+        // Pruning with days < 7 enforces minimum 7-day retention floor
+        let ref = TestCalendar.date(2026, 11, 22)
+        let pruned = raw.pruned(keepingDaysBefore: ref, days: 2, calendar: cal)
+        #expect(pruned.completedDates == ["2026-11-15", "2026-11-22"])
+
+        // HabitWidgetSync.makeSnapshot empty list & equal sortOrder tie-break by createdAt
+        #expect(HabitWidgetSync.makeSnapshot(from: [], now: ref, calendar: cal).habits.isEmpty)
+        let older = Habit(name: "A", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 100))
+        let newer = Habit(name: "B", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 200))
+        let tied = HabitWidgetSync.makeSnapshot(from: [newer, older], now: ref, calendar: cal)
+        #expect(tied.habits.map(\.id) == [older.id, newer.id])
+
+        // SnapshotStore atomic overwrite, 0-byte file, wrong schema, and unwritable path error
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-edge-\(UUID().uuidString)", isDirectory: true)
+        let fileURL = tempDir.appendingPathComponent(HabitWidgetConstants.snapshotFilename)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let v1 = HabitWidgetSnapshot(updatedAt: ref, habits: [WidgetHabitRecord(targetPerWeek: 7)])
+        let v2 = HabitWidgetSnapshot(updatedAt: ref.addingTimeInterval(60), habits: [])
+        #expect(try HabitWidgetSnapshotStore.save(v1, to: fileURL) == true)
+        #expect(try HabitWidgetSnapshotStore.save(v2, to: fileURL) == true)
+        #expect(HabitWidgetSnapshotStore.load(from: fileURL)?.habits.isEmpty == true)
+
+        try Data().write(to: fileURL, options: .atomic)
+        #expect(HabitWidgetSnapshotStore.load(from: fileURL) == nil)
+
+        try Data(#"{"unexpected":true}"#.utf8).write(to: fileURL, options: .atomic)
+        #expect(HabitWidgetSnapshotStore.load(from: fileURL) == nil)
+
+        // Saving inside a path whose parent is a regular file throws
+        let impossibleChild = fileURL.appendingPathComponent("nested.json")
+        #expect(throws: (any Error).self) {
+            _ = try HabitWidgetSnapshotStore.save(v1, to: impossibleChild)
+        }
+    }
 }

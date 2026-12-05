@@ -103,9 +103,9 @@ extension Color {
     init(hexString: String) {
         let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var value: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&value)
+        let scanner = Scanner(string: cleaned)
         let r, g, b: Double
-        if cleaned.count == 6 {
+        if cleaned.count == 6, scanner.scanHexInt64(&value), scanner.isAtEnd {
             r = Double((value >> 16) & 0xFF) / 255.0
             g = Double((value >> 8) & 0xFF) / 255.0
             b = Double(value & 0xFF) / 255.0
@@ -159,6 +159,36 @@ enum HabitCalendar {
         let m = comps.month ?? 1
         let d = comps.day ?? 1
         return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
+    private static let validationCalendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        return cal
+    }()
+
+    /// Validates that `key` is a strict Gregorian `"YYYY-MM-DD"` calendar date within `1900...2100`.
+    static func isValidDateKey(_ key: String) -> Bool {
+        let utf8 = Array(key.utf8)
+        guard utf8.count == 10, utf8[4] == 45, utf8[7] == 45 else { return false } // '-'
+        for index in [0, 1, 2, 3, 5, 6, 8, 9] {
+            guard utf8[index] >= 48 && utf8[index] <= 57 else { return false } // '0'...'9'
+        }
+        guard let year = Int(key.prefix(4)),
+              let month = Int(key.dropFirst(5).prefix(2)),
+              let day = Int(key.dropFirst(8).prefix(2)),
+              (1900...2100).contains(year),
+              (1...12).contains(month),
+              (1...31).contains(day) else {
+            return false
+        }
+        var comps = DateComponents()
+        comps.calendar = validationCalendar
+        comps.timeZone = validationCalendar.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        return comps.isValidDate(in: validationCalendar)
     }
 
     static func startOfDay(_ date: Date, calendar: Calendar = monday) -> Date {
@@ -362,15 +392,15 @@ enum HabitCalendar {
 
         // Determine how many months back to render (minimum 12 so at least 2 screens of 6-month grids scroll smoothly)
         var monthsCount = 12
-        if let earliestKey = habit.completedDates.min(),
-           earliestKey.count >= 7,
+        if let earliestKey = habit.completedDates.filter(isValidDateKey).min(),
            let ey = Int(earliestKey.prefix(4)),
            let em = Int(earliestKey.dropFirst(5).prefix(2)) {
             let diff = (curYear - ey) * 12 + (curMonth - em) + 1
             if diff > monthsCount {
                 // Round up to an even number so the 2-column grid stays symmetrical
                 // and the most recent month always lands in the bottom-right slot.
-                monthsCount = diff % 2 == 0 ? diff : diff + 1
+                let evenDiff = diff % 2 == 0 ? diff : diff + 1
+                monthsCount = min(evenDiff, 1200)
             }
         }
 

@@ -260,4 +260,79 @@ struct HapticFeedbackTests {
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(impact.prepareCount == 0)
     }
+
+    @Test("Unbound controller no-ops safely and exact 1.5s freshness boundary behaves inclusively")
+    func unboundNoOpsAndExactFreshnessBoundary() {
+        let unbound = HapticFeedbackController()
+        unbound.prepareDayToggle()
+        unbound.triggerDayToggle()
+        unbound.unbindHostView(UIView())
+        #expect(unbound.impactGenerator == nil)
+        #expect(unbound.boundHostView == nil)
+
+        var currentTime = Date(timeIntervalSince1970: 5_000)
+        let impact = MockImpactGenerator()
+        let controller = HapticFeedbackController(impactGenerator: impact, now: { currentTime })
+
+        // Exactly 1.5s elapsed -> still fresh (no redundant prepare)
+        controller.prepareDayToggle()
+        currentTime = currentTime.addingTimeInterval(HapticFeedbackController.preparationFreshnessInterval)
+        controller.triggerDayToggle()
+        #expect(impact.events == ["prepare", "impact:1.0"])
+
+        // 1.501s elapsed -> stale (re-prepares before impact)
+        impact.events.removeAll()
+        controller.prepareDayToggle()
+        currentTime = currentTime.addingTimeInterval(HapticFeedbackController.preparationFreshnessInterval + 0.001)
+        controller.triggerDayToggle()
+        #expect(impact.events == ["prepare", "prepare", "impact:1.0"])
+    }
+
+    @Test("Rapid double completeHold and reset cancel prior pop timers cleanly")
+    func popResetTaskCancellation() async {
+        let impact = MockImpactGenerator()
+        let controller = HapticFeedbackController(impactGenerator: impact)
+        let coordinator = HoldDayCircleCoordinator(haptics: controller, popDuration: .milliseconds(80))
+
+        coordinator.completeHold {}
+        #expect(coordinator.justPopped == true)
+
+        // Halfway through first pop, fire a second hold -> cancels first 80ms timer
+        try? await Task.sleep(for: .milliseconds(45))
+        coordinator.completeHold {}
+
+        // 50ms later (95ms after first hold, only 50ms after second) -> must still be popped!
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(coordinator.justPopped == true)
+
+        // After second timer elapses -> resets cleanly
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(coordinator.justPopped == false)
+
+        // Reset mid-pop cancels timer and stays false
+        coordinator.completeHold {}
+        #expect(coordinator.justPopped == true)
+        coordinator.reset()
+        #expect(coordinator.justPopped == false)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(coordinator.justPopped == false)
+    }
+
+    @Test("Lifecycle notifications posted off the main thread still warm up on MainActor")
+    func backgroundThreadNotificationDelivery() async {
+        let center = NotificationCenter()
+        let impact = MockImpactGenerator()
+        let controller = HapticFeedbackController(impactGenerator: impact, notificationCenter: center)
+        _ = controller
+
+        await Task.detached {
+            center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        }.value
+
+        // Allow hop to MainActor
+        for _ in 0..<20 where impact.prepareCount == 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(impact.prepareCount == 1)
+    }
 }

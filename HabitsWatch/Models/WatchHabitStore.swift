@@ -9,10 +9,7 @@ final class WatchHabitStore: NSObject {
     fileprivate(set) var isReachable: Bool = false
 
     @ObservationIgnored
-    private var pendingMutations: [WatchHabitToggleMutation] = []
-
-    @ObservationIgnored
-    private let storageDirectoryURL: URL?
+    private var engine: WatchHabitStoreEngine
 
     @ObservationIgnored
     private let isPreviewInstance: Bool
@@ -25,67 +22,41 @@ final class WatchHabitStore: NSObject {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent("HabitsWatchStore", isDirectory: true)
-        self.storageDirectoryURL = dir
+        let engine = WatchHabitStoreEngine(storageDirectoryURL: dir)
+        self.engine = engine
+        self.snapshot = engine.snapshot
         self.isPreviewInstance = false
-
-        let cachedSnapshot = Self.loadSnapshot(in: dir) ?? HabitWatchSnapshot(updatedAt: .distantPast, habits: [])
-        let cachedPending = Self.loadPendingMutations(in: dir)
-        let merged = HabitWatchMerger.merge(snapshot: cachedSnapshot, pendingMutations: cachedPending)
-        self.snapshot = merged.mergedSnapshot
-        self.pendingMutations = merged.remainingPending
         super.init()
 
         activateConnectivity()
     }
 
     init(previewHabits: [WatchHabitRecord], referenceDate: Date = Date()) {
-        self.storageDirectoryURL = nil
+        let engine = WatchHabitStoreEngine(previewHabits: previewHabits, referenceDate: referenceDate)
+        self.engine = engine
+        self.snapshot = engine.snapshot
         self.isPreviewInstance = true
-        self.snapshot = HabitWatchSnapshot(updatedAt: referenceDate, habits: previewHabits)
-        self.pendingMutations = []
         super.init()
     }
 
     var orderedHabits: [WatchHabitRecord] {
-        snapshot.habits.sorted {
-            if $0.sortOrder != $1.sortOrder {
-                return $0.sortOrder < $1.sortOrder
-            }
-            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
+        engine.orderedHabits
     }
 
     func summary(for date: Date) -> HabitWidgetSummary {
-        snapshot.summary(referenceDate: date)
+        engine.summary(for: date)
     }
 
     // MARK: - User Actions
 
     @discardableResult
     func toggleToday(habitID: UUID, now: Date = Date()) -> Bool {
-        let todayKey = HabitWidgetCalendar.dateKey(for: now)
-        guard let index = snapshot.habits.firstIndex(where: { $0.id == habitID }) else {
+        guard let result = engine.toggleToday(habitID: habitID, now: now) else {
             return false
         }
-
-        let newState = !snapshot.habits[index].isCompleted(on: todayKey)
-        snapshot.habits[index].setCompleted(newState, on: todayKey)
-        snapshot.updatedAt = now
-
-        let mutation = WatchHabitToggleMutation(
-            habitID: habitID,
-            dateKey: todayKey,
-            isCompleted: newState,
-            timestamp: now
-        )
-
-        // Replace any older pending mutation for the same habit + day
-        pendingMutations.removeAll { $0.habitID == habitID && $0.dateKey == todayKey }
-        pendingMutations.append(mutation)
-
-        persistState()
-        sendMutationToPhone(mutation)
-        return newState
+        snapshot = engine.snapshot
+        sendMutationToPhone(result.mutation)
+        return result.newState
     }
 
     func requestSnapshotFromPhone() {
@@ -159,59 +130,16 @@ final class WatchHabitStore: NSObject {
             ingestIncomingSnapshotData(contextData)
         }
         // Flush any offline pending mutations queued before activation completed
-        for mutation in pendingMutations {
+        for mutation in engine.pendingMutations {
             sendMutationToPhone(mutation)
         }
         requestSnapshotFromPhone()
     }
 
     fileprivate func ingestIncomingSnapshotData(_ data: Data) {
-        guard let incoming = HabitWatchSnapshot.decode(from: data) else { return }
-        // Ignore stale snapshots older than what we already synced (unless our store is empty)
-        if !snapshot.habits.isEmpty && incoming.updatedAt < snapshot.updatedAt && pendingMutations.isEmpty {
-            return
+        if engine.ingestIncomingSnapshotData(data) {
+            snapshot = engine.snapshot
         }
-        let merged = HabitWatchMerger.merge(snapshot: incoming, pendingMutations: pendingMutations)
-        snapshot = merged.mergedSnapshot
-        pendingMutations = merged.remainingPending
-        persistState()
-    }
-
-    // MARK: - Local Persistence
-
-    private func persistState() {
-        guard !isPreviewInstance, let dir = storageDirectoryURL else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        if let snapshotData = try? snapshot.encodedData() {
-            let fileURL = dir.appendingPathComponent(HabitWatchConstants.snapshotFilename)
-            try? snapshotData.write(to: fileURL, options: .atomic)
-        }
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let pendingData = try? encoder.encode(pendingMutations) {
-            let pendingURL = dir.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename)
-            try? pendingData.write(to: pendingURL, options: .atomic)
-        }
-    }
-
-    private static func loadSnapshot(in dir: URL?) -> HabitWatchSnapshot? {
-        guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.snapshotFilename),
-              let data = try? Data(contentsOf: fileURL) else {
-            return nil
-        }
-        return HabitWatchSnapshot.decode(from: data)
-    }
-
-    private static func loadPendingMutations(in dir: URL?) -> [WatchHabitToggleMutation] {
-        guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename),
-              let data = try? Data(contentsOf: fileURL) else {
-            return []
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([WatchHabitToggleMutation].self, from: data)) ?? []
     }
 }
 
