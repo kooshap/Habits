@@ -8,39 +8,7 @@ enum HabitWidgetConstants {
     static let retentionDaysBeforeToday = 14
 }
 
-enum HabitWidgetCalendar {
-    static var monday: Calendar {
-        var cal = Calendar(identifier: .gregorian)
-        cal.locale = .autoupdatingCurrent
-        cal.timeZone = .autoupdatingCurrent
-        cal.firstWeekday = 2 // Monday
-        cal.minimumDaysInFirstWeek = 4
-        return cal
-    }
-
-    static func dateKey(for date: Date, calendar: Calendar = monday) -> String {
-        let comps = calendar.dateComponents([.year, .month, .day], from: date)
-        let y = comps.year ?? 2026
-        let m = comps.month ?? 1
-        let d = comps.day ?? 1
-        return String(format: "%04d-%02d-%02d", y, m, d)
-    }
-
-    static func startOfMondayWeek(for date: Date, calendar: Calendar = monday) -> Date {
-        let dayStart = calendar.startOfDay(for: date)
-        let weekday = calendar.component(.weekday, from: dayStart) // 1 = Sun, 2 = Mon ... 7 = Sat
-        let daysFromMonday = (weekday + 5) % 7
-        return calendar.date(byAdding: .day, value: -daysFromMonday, to: dayStart) ?? dayStart
-    }
-
-    static func nextMidnight(after date: Date, calendar: Calendar = monday) -> Date {
-        let todayStart = calendar.startOfDay(for: date)
-        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayStart) {
-            return tomorrow
-        }
-        return date.addingTimeInterval(86_400)
-    }
-}
+typealias HabitWidgetCalendar = HabitDateCalendar
 
 struct WidgetHabitRecord: Codable, Equatable, Sendable {
     var id: UUID
@@ -235,14 +203,17 @@ enum HabitWidgetSnapshotStore {
     }
 
     static func load(from fileURL: URL? = defaultSnapshotURL()) -> HabitWidgetSnapshot? {
-        guard let fileURL,
-            FileManager.default.fileExists(atPath: fileURL.path),
-            let data = try? Data(contentsOf: fileURL)
-        else {
+        guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(HabitWidgetSnapshot.self, from: data)
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(HabitWidgetSnapshot.self, from: data)
+        } catch {
+            HabitsLog.widget.error("Failed to load widget snapshot: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 }

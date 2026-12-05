@@ -49,7 +49,7 @@ struct HabitProgressRingEntryView: View {
 
     private var progressColor: Color {
         if renderingMode == .fullColor {
-            return Color(.sRGB, red: 0.15, green: 0.39, blue: 0.92, opacity: 1.0)
+            return HabitSharedPalette.cobaltAccentColor
         }
         return Color.primary
     }

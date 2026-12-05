@@ -36,8 +36,7 @@ struct ReorderHabitsSheet: View {
                     for (index, habit) in orderedHabits.enumerated() {
                         habit.sortOrder = index
                     }
-                    try? modelContext.save()
-                    HabitWidgetSync.sync(from: modelContext)
+                    modelContext.saveAndSyncHabits()
                 }
             }
             .listStyle(.insetGrouped)

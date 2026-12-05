@@ -24,11 +24,11 @@ struct HabitsBackupDocument: FileDocument {
 
     var data: Data
 
-    init(payload: HabitsBackupPayload) {
+    init(payload: HabitsBackupPayload) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        self.data = (try? encoder.encode(payload)) ?? Data("{}".utf8)
+        self.data = try encoder.encode(payload)
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -50,14 +50,8 @@ enum BackupManager {
         "habits-backup-\(HabitCalendar.dateKey(for: date))"
     }
 
-    static func makeDocument(from habits: [Habit]) -> HabitsBackupDocument {
-        let sorted = habits.sorted {
-            if $0.sortOrder != $1.sortOrder {
-                return $0.sortOrder < $1.sortOrder
-            }
-            return $0.createdAt < $1.createdAt
-        }
-        let entries = sorted.enumerated().map { index, h in
+    static func makeDocument(from habits: [Habit]) throws -> HabitsBackupDocument {
+        let entries = habits.sortedCanonically().enumerated().map { index, h in
             HabitBackupEntry(
                 id: h.id,
                 name: h.name,
@@ -69,7 +63,7 @@ enum BackupManager {
             )
         }
         let payload = HabitsBackupPayload(exportedAt: Date(), habits: entries)
-        return HabitsBackupDocument(payload: payload)
+        return try HabitsBackupDocument(payload: payload)
     }
 
     static func decodePayload(from url: URL) throws -> HabitsBackupPayload {
@@ -102,21 +96,29 @@ enum BackupManager {
                 context.delete(old)
             }
             let sortedIncoming = payload.habits.sorted { $0.sortOrder < $1.sortOrder }
+            var insertedByID: [UUID: Habit] = [:]
             var nextOrder = 0
             for item in sortedIncoming {
                 let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmedName.isEmpty else { continue }
-                let habit = Habit(
-                    id: item.id,
-                    name: trimmedName,
-                    colorHex: item.colorHex,
-                    targetPerWeek: item.targetPerWeek,
-                    sortOrder: nextOrder,
-                    createdAt: item.createdAt,
-                    completedDates: sanitizeDates(item.completedDates)
-                )
-                context.insert(habit)
-                nextOrder += 1
+                let cleanDates = sanitizeDates(item.completedDates)
+
+                if let existing = insertedByID[item.id] {
+                    existing.completedDates = Set(existing.completedDates).union(cleanDates).sorted()
+                } else {
+                    let habit = Habit(
+                        id: item.id,
+                        name: trimmedName,
+                        colorHex: item.colorHex,
+                        targetPerWeek: item.targetPerWeek,
+                        sortOrder: nextOrder,
+                        createdAt: item.createdAt,
+                        completedDates: cleanDates
+                    )
+                    context.insert(habit)
+                    insertedByID[habit.id] = habit
+                    nextOrder += 1
+                }
             }
 
         case .merge:

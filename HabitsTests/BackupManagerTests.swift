@@ -46,7 +46,7 @@ struct BackupManagerTests {
             completedDates: ["2026-11-21"]
         )
 
-        let document = BackupManager.makeDocument(from: [habitLateOrder, habitEarlyOrder])
+        let document = try BackupManager.makeDocument(from: [habitLateOrder, habitEarlyOrder])
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("habits-roundtrip-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -322,7 +322,7 @@ struct BackupManagerTests {
 
     @Test("makeDocument handles empty habits list and tie-breaks equal sortOrder by createdAt")
     func makeDocumentEmptyAndTieBreak() throws {
-        let emptyDoc = BackupManager.makeDocument(from: [])
+        let emptyDoc = try BackupManager.makeDocument(from: [])
         let emptyURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("empty-export-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: emptyURL) }
@@ -333,7 +333,7 @@ struct BackupManagerTests {
 
         let older = Habit(name: "Older", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 1_000))
         let newer = Habit(name: "Newer", sortOrder: 0, createdAt: Date(timeIntervalSince1970: 2_000))
-        let tieDoc = BackupManager.makeDocument(from: [newer, older])
+        let tieDoc = try BackupManager.makeDocument(from: [newer, older])
         let tieURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("tie-export-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tieURL) }
@@ -341,6 +341,58 @@ struct BackupManagerTests {
         let decodedTie = try BackupManager.decodePayload(from: tieURL)
         #expect(decodedTie.habits.map(\.name) == ["Older", "Newer"])
         #expect(decodedTie.habits.map(\.sortOrder) == [0, 1])
+    }
+
+    @Test("replaceAll deduplicates duplicate UUIDs within the same payload and merges valid dates")
+    func replaceAllDeduplicatesIncomingIDs() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+
+        let duplicateID = UUID()
+        let otherID = UUID()
+        let payload = HabitsBackupPayload(
+            exportedAt: Date(),
+            habits: [
+                HabitBackupEntry(
+                    id: duplicateID,
+                    name: "Read",
+                    colorHex: "#2563EB",
+                    targetPerWeek: 7,
+                    sortOrder: 0,
+                    createdAt: Date(),
+                    completedDates: ["2026-11-18", "invalid-date"]
+                ),
+                HabitBackupEntry(
+                    id: duplicateID,
+                    name: "Read Duplicate",
+                    colorHex: "#E54D37",
+                    targetPerWeek: 3,
+                    sortOrder: 1,
+                    createdAt: Date(),
+                    completedDates: ["2026-11-19", "2026-11-18"]
+                ),
+                HabitBackupEntry(
+                    id: otherID,
+                    name: "Walk",
+                    colorHex: "#0891B2",
+                    targetPerWeek: 5,
+                    sortOrder: 2,
+                    createdAt: Date(),
+                    completedDates: ["2026-11-20"]
+                )
+            ]
+        )
+
+        try BackupManager.apply(payload: payload, mode: .replaceAll, existingHabits: [], in: context)
+
+        let fetched = try context.fetch(FetchDescriptor<Habit>()).sortedCanonically()
+        #expect(fetched.count == 2)
+        #expect(fetched[0].id == duplicateID)
+        #expect(fetched[0].name == "Read")
+        #expect(fetched[0].sortOrder == 0)
+        #expect(fetched[0].completedDates == ["2026-11-18", "2026-11-19"])
+        #expect(fetched[1].id == otherID)
+        #expect(fetched[1].sortOrder == 1)
     }
 
     @Test("decodePayload throws cleanly on invalid JSON, empty files, schema errors, bad dates/UUIDs, and missing files")

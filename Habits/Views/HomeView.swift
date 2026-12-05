@@ -6,7 +6,10 @@ struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
-    @Query(sort: \Habit.sortOrder, order: .forward)
+    @Query(sort: [
+        SortDescriptor(\Habit.sortOrder, order: .forward),
+        SortDescriptor(\Habit.createdAt, order: .forward)
+    ])
     private var habits: [Habit]
 
     @State private var today: Date = HabitCalendar.startOfDay(Date())
@@ -105,8 +108,7 @@ struct HomeView: View {
         ) { habit in
             Button("Delete", role: .destructive) {
                 modelContext.delete(habit)
-                try? modelContext.save()
-                HabitWidgetSync.sync(from: modelContext)
+                modelContext.saveAndSyncHabits()
                 habitPendingDelete = nil
             }
             Button("Cancel", role: .cancel) {
@@ -200,8 +202,13 @@ struct HomeView: View {
             // Quiet ··· Menu (Export / Import / Reorder)
             Menu {
                 Button {
-                    exportDocument = BackupManager.makeDocument(from: habits)
-                    isExporting = true
+                    do {
+                        exportDocument = try BackupManager.makeDocument(from: habits)
+                        isExporting = true
+                    } catch {
+                        HabitsLog.backup.error("Failed to encode backup export: \(error.localizedDescription, privacy: .public)")
+                        alertMessage = "Export failed: \(error.localizedDescription)"
+                    }
                 } label: {
                     Label("Export Backup…", systemImage: "square.and.arrow.up")
                 }
@@ -280,8 +287,13 @@ struct HomeView: View {
 
     private func habitRow(habit: Habit, days: [RollingDay]) -> some View {
         let completedSet = Set(habit.completedDates)
-        let weekDone = habit.isDaily ? 0 : HabitCalendar.currentWeekCount(completedSet: completedSet, referenceDate: today)
-        let weekGoalMet = !habit.isDaily && weekDone >= habit.targetPerWeek
+        let weeklyBadge: HabitWeeklyBadge? =
+            habit.isDaily
+            ? nil
+            : HabitWeeklyBadge.make(
+                done: HabitCalendar.currentWeekCount(completedSet: completedSet, referenceDate: today),
+                targetPerWeek: habit.targetPerWeek
+            )
 
         return HStack(alignment: .center, spacing: 6) {
             // Tappable Habit Title -> Calendar Push, Long-Press -> Manage Menu
@@ -292,15 +304,11 @@ struct HomeView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    if !habit.isDaily {
-                        Text(
-                            weekGoalMet
-                                ? "\(weekDone)/\(habit.targetPerWeek) wk ✓"
-                                : "\(weekDone)/\(habit.targetPerWeek) wk"
-                        )
-                        .font(.system(size: 10.5, weight: weekGoalMet ? .semibold : .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(weekGoalMet ? Self.goalMetBadgeColor : Color.secondary)
+                    if let weeklyBadge {
+                        Text(weeklyBadge.text)
+                            .font(.system(size: 10.5, weight: weeklyBadge.isGoalMet ? .semibold : .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(weeklyBadge.isGoalMet ? Self.goalMetBadgeColor : Color.secondary)
                     }
                 }
                 .frame(width: titleColumnWidth, alignment: .leading)
@@ -342,8 +350,7 @@ struct HomeView: View {
                         accentColor: habit.accentColor
                     ) {
                         habit.toggle(dateKey: day.key)
-                        try? modelContext.save()
-                        HabitWidgetSync.sync(from: modelContext)
+                        modelContext.saveAndSyncHabits()
                     }
                 }
             }
@@ -437,6 +444,7 @@ struct HomeView: View {
             importSuccessCount += 1
             pendingImportPayload = nil
         } catch {
+            HabitsLog.backup.error("Failed to apply backup import: \(error.localizedDescription, privacy: .public)")
             alertMessage = "Could not apply backup: \(error.localizedDescription)"
         }
     }

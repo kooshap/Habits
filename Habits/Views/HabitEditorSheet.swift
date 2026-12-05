@@ -151,12 +151,11 @@ struct HabitEditorSheet: View {
                     .disabled(trimmedName.isEmpty)
                 }
             }
-            .onAppear {
-                if habitToEdit == nil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        isNameFocused = true
-                    }
-                }
+            .task {
+                guard habitToEdit == nil else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                isNameFocused = true
             }
         }
         .sensoryFeedback(.selection, trigger: selectionFeedbackCount)
@@ -206,8 +205,7 @@ struct HabitEditorSheet: View {
             )
             modelContext.insert(newHabit)
         }
-        try? modelContext.save()
-        HabitWidgetSync.sync(from: modelContext)
+        modelContext.saveAndSyncHabits()
         dismiss()
     }
 }

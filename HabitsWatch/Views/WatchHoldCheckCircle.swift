@@ -7,7 +7,7 @@ struct WatchHoldCheckCircle: View {
     let isPressing: Bool
     let justPopped: Bool
 
-    private let holdDuration: Double = 0.21
+    private let holdDuration: Double = HabitSharedConstants.holdDuration
 
     var body: some View {
         ZStack {

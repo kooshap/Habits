@@ -78,7 +78,9 @@ final class WatchHabitStore: NSObject {
                     self?.ingestIncomingSnapshotData(data)
                 }
             },
-            errorHandler: { _ in }
+            errorHandler: { error in
+                HabitsLog.sync.debug("Watch snapshot request failed: \(error.localizedDescription, privacy: .public)")
+            }
         )
     }
 
@@ -92,10 +94,13 @@ final class WatchHabitStore: NSObject {
     }
 
     private func sendMutationToPhone(_ mutation: WatchHabitToggleMutation) {
-        guard !isPreviewInstance,
-            WCSession.isSupported(),
-            let mutationData = try? mutation.encodedData()
-        else {
+        guard !isPreviewInstance, WCSession.isSupported() else { return }
+
+        let mutationData: Data
+        do {
+            mutationData = try mutation.encodedData()
+        } catch {
+            HabitsLog.sync.error("Failed to encode Watch toggle mutation: \(error.localizedDescription, privacy: .public)")
             return
         }
 
@@ -116,7 +121,10 @@ final class WatchHabitStore: NSObject {
                         self?.ingestIncomingSnapshotData(snapshotData)
                     }
                 },
-                errorHandler: { _ in
+                errorHandler: { error in
+                    HabitsLog.sync.debug(
+                        "Reachable Watch mutation sendMessage failed, falling back to transferUserInfo: \(error.localizedDescription, privacy: .public)"
+                    )
                     session.transferUserInfo(payload)
                 }
             )
@@ -156,6 +164,9 @@ private final class SessionDelegateProxy: NSObject, WCSessionDelegate {
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: (any Error)?
     ) {
+        if let error {
+            HabitsLog.sync.error("Watch WCSession activation error: \(error.localizedDescription, privacy: .public)")
+        }
         guard activationState == .activated else { return }
         let reachable = session.isReachable
         let contextData = session.receivedApplicationContext[HabitWatchConstants.contextSnapshotKey] as? Data

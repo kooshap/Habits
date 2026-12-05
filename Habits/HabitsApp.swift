@@ -6,9 +6,7 @@ struct HabitsApp: App {
     private let modelContainer: ModelContainer
 
     init() {
-        let useInMemoryStore =
-            ProcessInfo.processInfo.arguments.contains("-ui-testing")
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let useInMemoryStore = HabitRuntime.isRunningTests
 
         do {
             let container: ModelContainer

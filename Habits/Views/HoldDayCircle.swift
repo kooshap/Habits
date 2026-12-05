@@ -11,7 +11,7 @@ struct HoldDayCircle: View {
 
     @State private var coordinator: HoldDayCircleCoordinator
 
-    private let holdDuration: Double = 0.21
+    private let holdDuration: Double = HabitSharedConstants.holdDuration
 
     @MainActor
     init(

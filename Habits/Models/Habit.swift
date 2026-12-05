@@ -64,6 +64,18 @@ final class Habit {
     }
 }
 
+extension Sequence where Element == Habit {
+    /// Canonical app-wide habit ordering: `sortOrder` ascending, tie-broken by `createdAt` ascending.
+    func sortedCanonically() -> [Habit] {
+        sorted {
+            if $0.sortOrder != $1.sortOrder {
+                return $0.sortOrder < $1.sortOrder
+            }
+            return $0.createdAt < $1.createdAt
+        }
+    }
+}
+
 // MARK: - Curated 8 Non-Green Color Swatches
 
 struct HabitSwatch: Identifiable, Equatable {
@@ -74,26 +86,27 @@ struct HabitSwatch: Identifiable, Equatable {
 
 enum HabitPalette {
     static let swatches: [HabitSwatch] = [
-        HabitSwatch(name: "Cobalt", hex: "#2563EB"),
+        HabitSwatch(name: "Cobalt", hex: HabitSharedPalette.defaultHex),
         HabitSwatch(name: "Indigo", hex: "#4F46E5"),
         HabitSwatch(name: "Violet", hex: "#7C3AED"),
         HabitSwatch(name: "Rose", hex: "#DB2777"),
         HabitSwatch(name: "Coral", hex: "#E54D37"),
         HabitSwatch(name: "Amber", hex: "#D9822B"),
         HabitSwatch(name: "Ocean Cyan", hex: "#0891B2"),
-        HabitSwatch(name: "Slate", hex: "#52525B")
+        HabitSwatch(name: "Slate", hex: HabitSharedPalette.slateHex)
     ]
 
-    static var defaultHex: String { swatches[0].hex }
+    static var defaultHex: String { HabitSharedPalette.defaultHex }
 
     static func color(for hex: String) -> Color {
-        let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if normalized == "#52525B" {
+        let normalized = HabitSharedPalette.normalizedHex(hex)
+        if normalized == HabitSharedPalette.slateHex {
+            let dark = HabitSharedPalette.slateDarkRGB
+            let light = HabitSharedPalette.slateLightRGB
             return Color(
                 UIColor { traits in
-                    traits.userInterfaceStyle == .dark
-                        ? UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 1.0)
-                        : UIColor(red: 0.32, green: 0.32, blue: 0.36, alpha: 1.0)
+                    let rgb = traits.userInterfaceStyle == .dark ? dark : light
+                    return UIColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1.0)
                 })
         }
         return Color(hexString: normalized)
@@ -102,22 +115,8 @@ enum HabitPalette {
 
 extension Color {
     init(hexString: String) {
-        let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var value: UInt64 = 0
-        let scanner = Scanner(string: cleaned)
-        let r: Double
-        let g: Double
-        let b: Double
-        if cleaned.count == 6, scanner.scanHexInt64(&value), scanner.isAtEnd {
-            r = Double((value >> 16) & 0xFF) / 255.0
-            g = Double((value >> 8) & 0xFF) / 255.0
-            b = Double(value & 0xFF) / 255.0
-        } else {
-            r = 0.15
-            g = 0.39
-            b = 0.92
-        }
-        self.init(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        let rgb = HabitSharedPalette.parseHexRGB(hexString)
+        self.init(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue, opacity: 1.0)
     }
 }
 
@@ -148,65 +147,27 @@ struct MonthSummary: Identifiable, Equatable {
 
 enum HabitCalendar {
     static var monday: Calendar {
-        var cal = Calendar(identifier: .gregorian)
-        cal.locale = .autoupdatingCurrent
-        cal.timeZone = .autoupdatingCurrent
-        cal.firstWeekday = 2 // Monday
-        cal.minimumDaysInFirstWeek = 4
-        return cal
+        HabitDateCalendar.monday
     }
 
     static let mondayWeekdayHeaders = ["M", "T", "W", "T", "F", "S", "S"]
 
     static func dateKey(for date: Date, calendar: Calendar = monday) -> String {
-        let comps = calendar.dateComponents([.year, .month, .day], from: date)
-        let y = comps.year ?? 2026
-        let m = comps.month ?? 1
-        let d = comps.day ?? 1
-        return String(format: "%04d-%02d-%02d", y, m, d)
+        HabitDateCalendar.dateKey(for: date, calendar: calendar)
     }
-
-    private static let validationCalendar: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        return cal
-    }()
 
     /// Validates that `key` is a strict Gregorian `"YYYY-MM-DD"` calendar date within `1900...2100`.
     static func isValidDateKey(_ key: String) -> Bool {
-        let utf8 = Array(key.utf8)
-        guard utf8.count == 10, utf8[4] == 45, utf8[7] == 45 else { return false } // '-'
-        for index in [0, 1, 2, 3, 5, 6, 8, 9] {
-            guard utf8[index] >= 48 && utf8[index] <= 57 else { return false } // '0'...'9'
-        }
-        guard let year = Int(key.prefix(4)),
-            let month = Int(key.dropFirst(5).prefix(2)),
-            let day = Int(key.dropFirst(8).prefix(2)),
-            (1900...2100).contains(year),
-            (1...12).contains(month),
-            (1...31).contains(day)
-        else {
-            return false
-        }
-        var comps = DateComponents()
-        comps.calendar = validationCalendar
-        comps.timeZone = validationCalendar.timeZone
-        comps.year = year
-        comps.month = month
-        comps.day = day
-        return comps.isValidDate(in: validationCalendar)
+        HabitDateCalendar.isValidDateKey(key)
     }
 
     static func startOfDay(_ date: Date, calendar: Calendar = monday) -> Date {
-        calendar.startOfDay(for: date)
+        HabitDateCalendar.startOfDay(date, calendar: calendar)
     }
 
     /// Start of the Monday–Sunday week containing `date`.
     static func startOfMondayWeek(for date: Date, calendar: Calendar = monday) -> Date {
-        let dayStart = calendar.startOfDay(for: date)
-        let weekday = calendar.component(.weekday, from: dayStart) // 1 = Sun, 2 = Mon ... 7 = Sat
-        let daysFromMonday = (weekday + 5) % 7
-        return calendar.date(byAdding: .day, value: -daysFromMonday, to: dayStart) ?? dayStart
+        HabitDateCalendar.startOfMondayWeek(for: date, calendar: calendar)
     }
 
     /// Rolling last `count` days ending with `referenceDate` (Today).
@@ -234,21 +195,23 @@ enum HabitCalendar {
     }
 
     static func headerMonthYear(for date: Date = Date(), calendar: Calendar = monday) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = calendar.locale
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "MMM yyyy"
-        return formatter.string(from: date).uppercased()
+        let style = Date.VerbatimFormatStyle(
+            format: "\(month: .abbreviated) \(year: .defaultDigits)",
+            locale: calendar.locale ?? .autoupdatingCurrent,
+            timeZone: calendar.timeZone,
+            calendar: calendar
+        )
+        return date.formatted(style).uppercased()
     }
 
     static func currentMonthShortName(for date: Date = Date(), calendar: Calendar = monday) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = calendar.locale
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "MMM"
-        return formatter.string(from: date)
+        let style = Date.VerbatimFormatStyle(
+            format: "\(month: .abbreviated)",
+            locale: calendar.locale ?? .autoupdatingCurrent,
+            timeZone: calendar.timeZone,
+            calendar: calendar
+        )
+        return date.formatted(style)
     }
 
     /// Progress in the current Monday–Sunday week.
@@ -414,10 +377,19 @@ enum HabitCalendar {
             }
         }
 
-        let shortFormatter = DateFormatter()
-        shortFormatter.calendar = cal
-        shortFormatter.locale = cal.locale
-        shortFormatter.timeZone = cal.timeZone
+        let locale = cal.locale ?? .autoupdatingCurrent
+        let currentYearStyle = Date.VerbatimFormatStyle(
+            format: "\(month: .abbreviated)",
+            locale: locale,
+            timeZone: cal.timeZone,
+            calendar: cal
+        )
+        let priorYearStyle = Date.VerbatimFormatStyle(
+            format: "\(month: .abbreviated) '\(year: .twoDigits)",
+            locale: locale,
+            timeZone: cal.timeZone,
+            calendar: cal
+        )
 
         return (0..<monthsCount).reversed().compactMap { offset in
             guard let monthStart = cal.date(byAdding: .month, value: -offset, to: currentMonthFirst) else { return nil }
@@ -437,8 +409,7 @@ enum HabitCalendar {
                 }
             }
 
-            shortFormatter.dateFormat = (y == curYear) ? "MMM" : "MMM ''yy"
-            let title = shortFormatter.string(from: monthStart)
+            let title = monthStart.formatted(y == curYear ? currentYearStyle : priorYearStyle)
 
             return MonthSummary(
                 year: y,

@@ -25,7 +25,7 @@ struct WatchHabitRecord: Codable, Equatable, Identifiable, Sendable {
     init(
         id: UUID = UUID(),
         name: String,
-        colorHex: String = "#2563EB",
+        colorHex: String = HabitSharedPalette.defaultHex,
         targetPerWeek: Int = 7,
         sortOrder: Int = 0,
         completedDates: [String] = []
@@ -101,12 +101,10 @@ struct WatchHabitRecord: Codable, Equatable, Identifiable, Sendable {
     func weeklyProgressBadge(
         referenceDate: Date = Date(),
         calendar: Calendar = HabitWidgetCalendar.monday
-    ) -> (text: String, isGoalMet: Bool)? {
+    ) -> HabitWeeklyBadge? {
         guard !isDaily else { return nil }
         let done = currentWeekCount(referenceDate: referenceDate, calendar: calendar)
-        let met = done >= targetPerWeek
-        let label = met ? "\(done)/\(targetPerWeek) wk ✓" : "\(done)/\(targetPerWeek) wk"
-        return (label, met)
+        return HabitWeeklyBadge.make(done: done, targetPerWeek: targetPerWeek)
     }
 
     var asWidgetRecord: WidgetHabitRecord {
@@ -213,30 +211,10 @@ enum HabitWatchDateCoding {
     }
 }
 
-/// Pure-SwiftUI dark-OLED color resolver for watchOS (matches `HabitPalette` hexes without UIKit).
+/// Pure-SwiftUI dark-OLED color resolver for watchOS (delegates to `HabitSharedPalette` without UIKit).
 enum WatchHabitPalette {
     static func color(for hex: String) -> Color {
-        let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if normalized == "#52525B" {
-            // Matches iOS dark-mode Slate swatch in `HabitPalette.color(for:)`
-            return Color(.sRGB, red: 0.58, green: 0.64, blue: 0.72, opacity: 1.0)
-        }
-        let cleaned = normalized.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var value: UInt64 = 0
-        let scanner = Scanner(string: cleaned)
-        let r: Double
-        let g: Double
-        let b: Double
-        if cleaned.count == 6, scanner.scanHexInt64(&value), scanner.isAtEnd {
-            r = Double((value >> 16) & 0xFF) / 255.0
-            g = Double((value >> 8) & 0xFF) / 255.0
-            b = Double(value & 0xFF) / 255.0
-        } else {
-            r = 0.15
-            g = 0.39
-            b = 0.92
-        }
-        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        HabitSharedPalette.darkColor(for: hex)
     }
 }
 
@@ -384,36 +362,59 @@ struct WatchHabitStoreEngine: Sendable {
 
     func persistState() {
         guard let dir = storageDirectoryURL else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            HabitsLog.sync.error("Failed to create Watch store directory: \(error.localizedDescription, privacy: .public)")
+            return
+        }
 
         var snapshotToSave = snapshot
         snapshotToSave.updatedAt = lastSyncedSnapshotAt
-        if let snapshotData = try? snapshotToSave.encodedData() {
+        do {
+            let snapshotData = try snapshotToSave.encodedData()
             let fileURL = dir.appendingPathComponent(HabitWatchConstants.snapshotFilename)
-            try? snapshotData.write(to: fileURL, options: .atomic)
+            try snapshotData.write(to: fileURL, options: .atomic)
+        } catch {
+            HabitsLog.sync.error("Failed to persist Watch snapshot: \(error.localizedDescription, privacy: .public)")
         }
 
-        if let pendingData = try? HabitWatchDateCoding.makeEncoder().encode(pendingMutations) {
+        do {
+            let pendingData = try HabitWatchDateCoding.makeEncoder().encode(pendingMutations)
             let pendingURL = dir.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename)
-            try? pendingData.write(to: pendingURL, options: .atomic)
+            try pendingData.write(to: pendingURL, options: .atomic)
+        } catch {
+            HabitsLog.sync.error("Failed to persist Watch pending mutations: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     static func loadSnapshot(in dir: URL?) -> HabitWatchSnapshot? {
         guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.snapshotFilename),
-            let data = try? Data(contentsOf: fileURL)
+            FileManager.default.fileExists(atPath: fileURL.path)
         else {
             return nil
         }
-        return HabitWatchSnapshot.decode(from: data)
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return try HabitWatchDateCoding.makeDecoder().decode(HabitWatchSnapshot.self, from: data)
+        } catch {
+            HabitsLog.sync.error("Failed to load Watch snapshot: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     static func loadPendingMutations(in dir: URL?) -> [WatchHabitToggleMutation] {
         guard let fileURL = dir?.appendingPathComponent(HabitWatchConstants.pendingMutationsFilename),
-            let data = try? Data(contentsOf: fileURL)
+            FileManager.default.fileExists(atPath: fileURL.path)
         else {
             return []
         }
-        return (try? HabitWatchDateCoding.makeDecoder().decode([WatchHabitToggleMutation].self, from: data)) ?? []
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return try HabitWatchDateCoding.makeDecoder().decode([WatchHabitToggleMutation].self, from: data)
+        } catch {
+            HabitsLog.sync.error("Failed to load Watch pending mutations: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
     }
 }

@@ -502,4 +502,52 @@ struct HabitWatchSyncTests {
         let fallbackData = try #require(corruptReply[HabitWatchConstants.replySnapshotDataKey] as? Data)
         #expect(HabitWatchSnapshot.decode(from: fallbackData)?.habits[0].completedDates == ["2026-11-22"])
     }
+
+    @Test("PhoneWatchSyncController processes incoming mutations on a background ModelContext without touching MainActor")
+    func backgroundModelContextMutationRouting() async throws {
+        let container = try await makeInMemoryContainer()
+        let habitID = UUID()
+        try await MainActor.run {
+            let habit = Habit(id: habitID, name: "Meditate", sortOrder: 0, completedDates: [])
+            container.mainContext.insert(habit)
+            try container.mainContext.save()
+        }
+
+        let now = TestCalendar.date(2026, 11, 22, hour: 11, minute: 0)
+        let mutation = WatchHabitToggleMutation(
+            habitID: habitID,
+            dateKey: "2026-11-22",
+            isCompleted: true,
+            timestamp: now
+        )
+        let mutationData = try mutation.encodedData()
+        let testCal = cal
+
+        let replyData: Data? = await Task.detached {
+            let backgroundContext = ModelContext(container)
+            let reply = PhoneWatchSyncController.handleIncomingMessage(
+                [
+                    HabitWatchConstants.messageTypeKey: HabitWatchConstants.messageMutation,
+                    HabitWatchConstants.messageMutationDataKey: mutationData
+                ],
+                in: backgroundContext,
+                now: now,
+                calendar: testCal
+            )
+            return reply[HabitWatchConstants.replySnapshotDataKey] as? Data
+        }.value
+
+        let data = try #require(replyData)
+        let snapshot = try #require(HabitWatchSnapshot.decode(from: data))
+        #expect(snapshot.habits.count == 1)
+        #expect(snapshot.habits[0].id == habitID)
+        #expect(snapshot.habits[0].completedDates == ["2026-11-22"])
+
+        let persistedDates: [String] = try await MainActor.run {
+            let freshContext = ModelContext(container)
+            let fetched = try freshContext.fetch(FetchDescriptor<Habit>())
+            return fetched.first { $0.id == habitID }?.completedDates ?? []
+        }
+        #expect(persistedDates == ["2026-11-22"])
+    }
 }

@@ -159,4 +159,20 @@ struct HabitModelTests {
         #expect(dg > lg)
         #expect(db > lb)
     }
+
+    @Test("sortedCanonically orders by sortOrder then createdAt, and HabitWeeklyBadge formats weekly goals")
+    func canonicalSortAndWeeklyBadge() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let b = Habit(name: "B", sortOrder: 1, createdAt: t2)
+        let a = Habit(name: "A", sortOrder: 1, createdAt: t1)
+        let c = Habit(name: "C", sortOrder: 0, createdAt: t2)
+
+        #expect([b, a, c].sortedCanonically().map(\.name) == ["C", "A", "B"])
+
+        #expect(HabitWeeklyBadge.make(done: 3, targetPerWeek: 7) == nil)
+        #expect(HabitWeeklyBadge.make(done: 2, targetPerWeek: 4) == HabitWeeklyBadge(text: "2/4 wk", isGoalMet: false))
+        #expect(HabitWeeklyBadge.make(done: 4, targetPerWeek: 4) == HabitWeeklyBadge(text: "4/4 wk ✓", isGoalMet: true))
+        #expect(HabitWeeklyBadge.make(done: 5, targetPerWeek: 4) == HabitWeeklyBadge(text: "5/4 wk ✓", isGoalMet: true))
+    }
 }

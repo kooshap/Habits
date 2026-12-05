@@ -1,25 +1,21 @@
 import Foundation
 import SwiftData
 import WatchConnectivity
+import os
 
 @MainActor
 final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
     static let shared = PhoneWatchSyncController()
 
-    private var modelContainer: ModelContainer?
-
-    private nonisolated static var isRunningTests: Bool {
-        ProcessInfo.processInfo.arguments.contains("-ui-testing")
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    }
+    private nonisolated let modelContainerLock = OSAllocatedUnfairLock<ModelContainer?>(initialState: nil)
 
     private override init() {
         super.init()
     }
 
     func configure(modelContainer: ModelContainer) {
-        guard !Self.isRunningTests, WCSession.isSupported() else { return }
-        self.modelContainer = modelContainer
+        guard !HabitRuntime.isRunningTests, WCSession.isSupported() else { return }
+        modelContainerLock.withLock { $0 = modelContainer }
         let session = WCSession.default
         session.delegate = self
         session.activate()
@@ -32,13 +28,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         now: Date = Date(),
         calendar: Calendar = HabitCalendar.monday
     ) -> HabitWatchSnapshot {
-        let sorted = habits.sorted {
-            if $0.sortOrder != $1.sortOrder {
-                return $0.sortOrder < $1.sortOrder
-            }
-            return $0.createdAt < $1.createdAt
-        }
-        let records = sorted.map { habit in
+        let records = habits.sortedCanonically().map { habit in
             WatchHabitRecord(
                 id: habit.id,
                 name: habit.name,
@@ -53,17 +43,29 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
     }
 
     @discardableResult
-    static func applyMutation(
+    nonisolated static func applyMutation(
         _ mutation: WatchHabitToggleMutation,
         in context: ModelContext
     ) -> Bool {
         guard HabitCalendar.isValidDateKey(mutation.dateKey) else {
             return false
         }
-        let descriptor = FetchDescriptor<Habit>()
-        guard let habits = try? context.fetch(descriptor),
-            let target = habits.first(where: { $0.id == mutation.habitID })
-        else {
+        let targetID = mutation.habitID
+        var descriptor = FetchDescriptor<Habit>(
+            predicate: #Predicate<Habit> { $0.id == targetID }
+        )
+        descriptor.fetchLimit = 1
+
+        let target: Habit
+        do {
+            guard let found = try context.fetch(descriptor).first else {
+                return false
+            }
+            target = found
+        } catch {
+            HabitsLog.sync.error(
+                "Failed to fetch habit \(targetID.uuidString, privacy: .public) for Watch mutation: \(error.localizedDescription, privacy: .public)"
+            )
             return false
         }
 
@@ -74,22 +76,34 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
             dates.remove(mutation.dateKey)
         }
         target.completedDates = dates.sorted()
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            HabitsLog.sync.error(
+                "Failed to save Watch mutation for habit \(targetID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return false
+        }
         return true
     }
 
-    static func currentSnapshotData(
+    nonisolated static func currentSnapshotData(
         in context: ModelContext,
         now: Date = Date(),
         calendar: Calendar = HabitCalendar.monday
     ) -> Data? {
         let descriptor = FetchDescriptor<Habit>()
-        guard let habits = try? context.fetch(descriptor) else { return nil }
-        let snapshot = makeWatchSnapshot(from: habits, now: now, calendar: calendar)
-        return try? snapshot.encodedData()
+        do {
+            let habits = try context.fetch(descriptor)
+            let snapshot = makeWatchSnapshot(from: habits, now: now, calendar: calendar)
+            return try snapshot.encodedData()
+        } catch {
+            HabitsLog.sync.error("Failed to build Watch snapshot: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
-    static func handleIncomingMutationData(
+    nonisolated static func handleIncomingMutationData(
         _ data: Data,
         in context: ModelContext,
         now referenceNow: Date = Date(),
@@ -97,6 +111,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         onMutationApplied: ((ModelContext, Date) -> Void)? = nil
     ) -> Data? {
         guard let mutation = WatchHabitToggleMutation.decode(from: data) else {
+            HabitsLog.sync.error("Received undecodable Watch mutation payload (\(data.count) bytes)")
             return currentSnapshotData(in: context, now: referenceNow, calendar: calendar)
         }
 
@@ -108,7 +123,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         return currentSnapshotData(in: context, now: effectiveNow, calendar: calendar)
     }
 
-    static func handleIncomingMessage(
+    nonisolated static func handleIncomingMessage(
         _ message: [String: Any],
         in context: ModelContext?,
         now: Date = Date(),
@@ -132,7 +147,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         return [HabitWatchConstants.replySnapshotDataKey: snapshotData]
     }
 
-    private static func handleParsedIncomingMessage(
+    private nonisolated static func handleParsedIncomingMessage(
         type: String?,
         mutationData: Data?,
         in context: ModelContext?,
@@ -160,48 +175,71 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
     // MARK: - Outbound Sync to Apple Watch
 
     func pushSnapshot(habits: [Habit], now: Date = Date()) {
-        guard !Self.isRunningTests, WCSession.isSupported() else { return }
+        guard !HabitRuntime.isRunningTests, WCSession.isSupported() else { return }
+        let snapshot = Self.makeWatchSnapshot(from: habits, now: now)
+        do {
+            let data = try snapshot.encodedData()
+            pushEncodedSnapshotData(data)
+        } catch {
+            HabitsLog.sync.error("Failed to encode Watch snapshot: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func pushEncodedSnapshotData(_ data: Data) {
+        guard !HabitRuntime.isRunningTests, WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated else { return }
 
-        let snapshot = Self.makeWatchSnapshot(from: habits, now: now)
-        guard let data = try? snapshot.encodedData() else { return }
-
-        try? session.updateApplicationContext([
-            HabitWatchConstants.contextSnapshotKey: data
-        ])
+        do {
+            try session.updateApplicationContext([
+                HabitWatchConstants.contextSnapshotKey: data
+            ])
+        } catch {
+            HabitsLog.sync.error("Failed to update Watch application context: \(error.localizedDescription, privacy: .public)")
+        }
 
         if session.isReachable {
             session.sendMessage(
                 [HabitWatchConstants.replySnapshotDataKey: data],
                 replyHandler: nil,
-                errorHandler: { _ in }
+                errorHandler: { error in
+                    HabitsLog.sync.debug("Reachable Watch snapshot sendMessage failed: \(error.localizedDescription, privacy: .public)")
+                }
             )
         }
     }
 
-    private func handleIncomingMutationData(_ data: Data) -> Data? {
-        guard let context = modelContainer?.mainContext else { return nil }
-        return Self.handleIncomingMutationData(data, in: context) { ctx, now in
-            HabitWidgetSync.sync(from: ctx, now: now)
+    private nonisolated func syncWidget(from context: ModelContext, now: Date) {
+        let descriptor = FetchDescriptor<Habit>()
+        do {
+            let habits = try context.fetch(descriptor)
+            let snapshot = HabitWidgetSync.makeSnapshot(from: habits, now: now)
+            HabitWidgetSync.syncWidget(snapshot: snapshot)
+        } catch {
+            HabitsLog.widget.error("Failed to refresh widget after Watch mutation: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private func handleParsedIncomingMessage(type: String?, mutationData: Data?) -> Data? {
-        Self.handleParsedIncomingMessage(
+    private nonisolated func handleBackgroundMessage(type: String?, mutationData: Data?) -> Data? {
+        guard let container = modelContainerLock.withLock({ $0 }) else { return nil }
+        let backgroundContext = ModelContext(container)
+        return Self.handleParsedIncomingMessage(
             type: type,
             mutationData: mutationData,
-            in: modelContainer?.mainContext
-        ) { ctx, now in
-            HabitWidgetSync.sync(from: ctx, now: now)
+            in: backgroundContext
+        ) { ctx, effectiveNow in
+            self.syncWidget(from: ctx, now: effectiveNow)
         }
     }
 
     private func pushCurrentSnapshot() {
-        guard let context = modelContainer?.mainContext else { return }
+        guard let container = modelContainerLock.withLock({ $0 }) else { return }
         let descriptor = FetchDescriptor<Habit>()
-        if let habits = try? context.fetch(descriptor) {
+        do {
+            let habits = try container.mainContext.fetch(descriptor)
             pushSnapshot(habits: habits)
+        } catch {
+            HabitsLog.sync.error("Failed to fetch habits for initial Watch push: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -212,6 +250,9 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: (any Error)?
     ) {
+        if let error {
+            HabitsLog.sync.error("iPhone WCSession activation error: \(error.localizedDescription, privacy: .public)")
+        }
         guard activationState == .activated else { return }
         Task { @MainActor in
             self.pushCurrentSnapshot()
@@ -239,20 +280,7 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         let type = message[HabitWatchConstants.messageTypeKey] as? String
         let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data
 
-        let snapshotData: Data?
-        if Thread.isMainThread {
-            snapshotData = MainActor.assumeIsolated {
-                self.handleParsedIncomingMessage(type: type, mutationData: mutationData)
-            }
-        } else {
-            snapshotData = DispatchQueue.main.sync {
-                MainActor.assumeIsolated {
-                    self.handleParsedIncomingMessage(type: type, mutationData: mutationData)
-                }
-            }
-        }
-
-        if let snapshotData {
+        if let snapshotData = handleBackgroundMessage(type: type, mutationData: mutationData) {
             replyHandler([HabitWatchConstants.replySnapshotDataKey: snapshotData])
         } else {
             replyHandler([:])
@@ -264,8 +292,10 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         let mutationData = message[HabitWatchConstants.messageMutationDataKey] as? Data
 
         guard type == HabitWatchConstants.messageMutation, let mutationData else { return }
-        Task { @MainActor in
-            _ = self.handleIncomingMutationData(mutationData)
+        if let snapshotData = handleBackgroundMessage(type: type, mutationData: mutationData) {
+            Task { @MainActor in
+                self.pushEncodedSnapshotData(snapshotData)
+            }
         }
     }
 
@@ -274,8 +304,10 @@ final class PhoneWatchSyncController: NSObject, WCSessionDelegate {
         let mutationData = userInfo[HabitWatchConstants.messageMutationDataKey] as? Data
 
         guard type == HabitWatchConstants.messageMutation, let mutationData else { return }
-        Task { @MainActor in
-            _ = self.handleIncomingMutationData(mutationData)
+        if let snapshotData = handleBackgroundMessage(type: type, mutationData: mutationData) {
+            Task { @MainActor in
+                self.pushEncodedSnapshotData(snapshotData)
+            }
         }
     }
 }

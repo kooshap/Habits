@@ -32,7 +32,12 @@ struct WatchHomeView: View {
                                 weeklyBadge: habit.weeklyProgressBadge(referenceDate: today),
                                 platterColor: Self.rowPlatterColor
                             ) {
-                                store.toggleToday(habitID: habit.id, now: Date())
+                                let now = Date()
+                                let currentDay = HabitWidgetCalendar.monday.startOfDay(for: now)
+                                if today != currentDay {
+                                    today = currentDay
+                                }
+                                store.toggleToday(habitID: habit.id, now: now)
                             }
                         }
                     }
@@ -54,6 +59,14 @@ struct WatchHomeView: View {
                 today = HabitWidgetCalendar.monday.startOfDay(for: Date())
                 store.requestSnapshotFromPhone()
             }
+        }
+        .task(id: today) {
+            let now = Date()
+            let nextMidnight = HabitWidgetCalendar.nextMidnight(after: now)
+            let delay = max(nextMidnight.timeIntervalSince(now), 1)
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            today = HabitWidgetCalendar.monday.startOfDay(for: Date())
         }
     }
 
@@ -94,7 +107,7 @@ struct WatchHomeView: View {
                     .strokeBorder(Color.white.opacity(0.28), lineWidth: 1.5)
                     .frame(width: 34, height: 34)
                 Circle()
-                    .fill(WatchHabitPalette.color(for: "#2563EB"))
+                    .fill(HabitSharedPalette.cobaltAccentColor)
                     .frame(width: 12, height: 12)
             }
 
@@ -130,14 +143,15 @@ struct WatchHomeView: View {
 private struct WatchHabitPlatterRow: View {
     let habit: WatchHabitRecord
     let isCompleted: Bool
-    let weeklyBadge: (text: String, isGoalMet: Bool)?
+    let weeklyBadge: HabitWeeklyBadge?
     let platterColor: Color
     let onToggle: () -> Void
 
     @State private var isPressing = false
     @State private var justPopped = false
+    @State private var popResetTask: Task<Void, Never>?
 
-    private let holdDuration: Double = 0.21
+    private let holdDuration: Double = HabitSharedConstants.holdDuration
     private static let goalMetBadgeColor = Color(.sRGB, red: 0.82, green: 0.82, blue: 0.84, opacity: 1.0)
 
     var body: some View {
@@ -180,11 +194,20 @@ private struct WatchHabitPlatterRow: View {
             WKInterfaceDevice.current().play(.click)
             onToggle()
             justPopped = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            popResetTask?.cancel()
+            popResetTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
                 justPopped = false
             }
         } onPressingChanged: { pressing in
             isPressing = pressing
+        }
+        .onDisappear {
+            popResetTask?.cancel()
+            popResetTask = nil
+            isPressing = false
+            justPopped = false
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(habit.name)
@@ -203,7 +226,7 @@ private struct WatchMiniProgressRing: View {
 
     private let size: CGFloat = 18
     private let lineWidth: CGFloat = 2.6
-    private static let ringCobalt = Color(.sRGB, red: 0.15, green: 0.39, blue: 0.92, opacity: 1.0)
+    private static let ringCobalt = HabitSharedPalette.cobaltAccentColor
 
     var body: some View {
         ZStack {

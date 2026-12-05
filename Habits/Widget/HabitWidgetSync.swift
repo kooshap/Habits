@@ -3,23 +3,12 @@ import SwiftData
 import WidgetKit
 
 enum HabitWidgetSync {
-    private static var isRunningTests: Bool {
-        ProcessInfo.processInfo.arguments.contains("-ui-testing")
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    }
-
     static func makeSnapshot(
         from habits: [Habit],
         now: Date = Date(),
         calendar: Calendar = HabitCalendar.monday
     ) -> HabitWidgetSnapshot {
-        let sorted = habits.sorted {
-            if $0.sortOrder != $1.sortOrder {
-                return $0.sortOrder < $1.sortOrder
-            }
-            return $0.createdAt < $1.createdAt
-        }
-        let records = sorted.map { habit in
+        let records = habits.sortedCanonically().map { habit in
             WidgetHabitRecord(
                 id: habit.id,
                 targetPerWeek: habit.targetPerWeek,
@@ -30,21 +19,49 @@ enum HabitWidgetSync {
         return HabitWidgetSnapshot(updatedAt: now, habits: records)
     }
 
+    static func syncWidget(snapshot: HabitWidgetSnapshot) {
+        guard !HabitRuntime.isRunningTests else { return }
+        do {
+            if try HabitWidgetSnapshotStore.save(snapshot) {
+                WidgetCenter.shared.reloadTimelines(ofKind: HabitWidgetConstants.widgetKind)
+            }
+        } catch {
+            HabitsLog.widget.error("Failed to save widget snapshot: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     @MainActor
     static func sync(habits: [Habit], now: Date = Date()) {
-        guard !isRunningTests else { return }
+        guard !HabitRuntime.isRunningTests else { return }
         let snapshot = makeSnapshot(from: habits, now: now)
-        if (try? HabitWidgetSnapshotStore.save(snapshot)) == true {
-            WidgetCenter.shared.reloadTimelines(ofKind: HabitWidgetConstants.widgetKind)
-        }
+        syncWidget(snapshot: snapshot)
         PhoneWatchSyncController.shared.pushSnapshot(habits: habits, now: now)
     }
 
     @MainActor
     static func sync(from context: ModelContext, now: Date = Date()) {
-        guard !isRunningTests else { return }
+        guard !HabitRuntime.isRunningTests else { return }
         let descriptor = FetchDescriptor<Habit>()
-        guard let fetched = try? context.fetch(descriptor) else { return }
-        sync(habits: fetched, now: now)
+        do {
+            let fetched = try context.fetch(descriptor)
+            sync(habits: fetched, now: now)
+        } catch {
+            HabitsLog.persistence.error("Failed to fetch habits for widget/watch sync: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
+extension ModelContext {
+    @MainActor
+    @discardableResult
+    func saveAndSyncHabits(now: Date = Date()) -> Bool {
+        do {
+            try save()
+        } catch {
+            HabitsLog.persistence.error("Failed to save SwiftData context: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        HabitWidgetSync.sync(from: self, now: now)
+        return true
     }
 }

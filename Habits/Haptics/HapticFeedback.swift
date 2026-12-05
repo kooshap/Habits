@@ -27,10 +27,8 @@ final class HapticFeedbackController {
     private(set) weak var boundHostView: UIView?
 
     private let makeViewBoundGenerator: (UIView) -> any ImpactFeedbackGenerating
-    private let notificationCenter: NotificationCenter?
     private let now: () -> Date
-
-    private nonisolated(unsafe) var observerTokens: [any NSObjectProtocol] = []
+    private var lifecycleObserver: HapticLifecycleObserver?
     private var lastDayTogglePreparedAt: Date?
 
     init(
@@ -44,22 +42,10 @@ final class HapticFeedbackController {
             makeViewBoundGenerator ?? { view in
                 UIImpactFeedbackGenerator(style: Self.dayToggleStyle, view: view)
             }
-        self.notificationCenter = notificationCenter
         self.now = now
 
         if let center = notificationCenter {
-            observerTokens = [
-                observe(UIApplication.didBecomeActiveNotification, on: center) { $0.warmUp() },
-                observe(UIApplication.willResignActiveNotification, on: center) { $0.lastDayTogglePreparedAt = nil }
-            ]
-        }
-    }
-
-    deinit {
-        if let center = notificationCenter {
-            for token in observerTokens {
-                center.removeObserver(token)
-            }
+            lifecycleObserver = HapticLifecycleObserver(controller: self, center: center)
         }
     }
 
@@ -95,6 +81,14 @@ final class HapticFeedbackController {
 
     // MARK: - Private Helpers
 
+    fileprivate func handleApplicationDidBecomeActive() {
+        warmUp()
+    }
+
+    fileprivate func handleApplicationWillResignActive() {
+        lastDayTogglePreparedAt = nil
+    }
+
     /// Wakes the Taptic Engine without mutating `lastDayTogglePreparedAt` so cold triggers still prepare defensively.
     private func warmUp() {
         impactGenerator?.prepare()
@@ -109,28 +103,59 @@ final class HapticFeedbackController {
         impactGenerator = nil
     }
 
-    private func observe(
-        _ name: Notification.Name,
-        on center: NotificationCenter,
-        action: @escaping @Sendable @MainActor (HapticFeedbackController) -> Void
-    ) -> any NSObjectProtocol {
-        center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    if let self { action(self) }
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    if let self { action(self) }
-                }
-            }
-        }
-    }
-
     private func isPreparationFresh(_ preparedAt: Date?, at currentTime: Date) -> Bool {
         guard let preparedAt else { return false }
         let elapsed = currentTime.timeIntervalSince(preparedAt)
         return elapsed >= 0 && elapsed <= Self.preparationFreshnessInterval
+    }
+}
+
+/// Selector-based `NotificationCenter` bridge that unregisters automatically on `deinit` without `nonisolated(unsafe)` token storage.
+private final class HapticLifecycleObserver: NSObject {
+    private weak var controller: HapticFeedbackController?
+    private let center: NotificationCenter
+
+    init(controller: HapticFeedbackController, center: NotificationCenter) {
+        self.controller = controller
+        self.center = center
+        super.init()
+        center.addObserver(
+            self,
+            selector: #selector(handleDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        center.removeObserver(self)
+    }
+
+    @objc private func handleDidBecomeActive() {
+        dispatchToMainActor { $0.handleApplicationDidBecomeActive() }
+    }
+
+    @objc private func handleWillResignActive() {
+        dispatchToMainActor { $0.handleApplicationWillResignActive() }
+    }
+
+    private func dispatchToMainActor(_ action: @escaping @Sendable @MainActor (HapticFeedbackController) -> Void) {
+        let controller = self.controller
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if let controller { action(controller) }
+            }
+        } else {
+            Task { @MainActor in
+                if let controller { action(controller) }
+            }
+        }
     }
 }
 
