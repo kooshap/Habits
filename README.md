@@ -1,5 +1,7 @@
 # Habits
 
+[![CI](https://github.com/kooshap/Habits/actions/workflows/ci.yml/badge.svg)](https://github.com/kooshap/Habits/actions/workflows/ci.yml)
+
 A calm, distraction-free habit tracker for iPhone and Apple Watch—built to work **100% offline** with **no accounts**, **no internet access**, and **zero data collection**.
 
 ## Features
@@ -20,7 +22,45 @@ A calm, distraction-free habit tracker for iPhone and Apple Watch—built to wor
 ## Requirements
 
 - iOS 18.0+ / watchOS 11.0+
-- SwiftUI · SwiftData · WidgetKit · WatchConnectivity
+- Swift 6 · SwiftUI · SwiftData · WidgetKit · WatchConnectivity
+
+## Development
+
+Lint all Swift targets (uses `.swift-format`):
+
+```bash
+xcrun swift format lint --strict --recursive Habits Shared HabitsWidget HabitsWatch HabitsTests HabitsUITests
+```
+
+Auto-format all Swift targets:
+
+```bash
+xcrun swift format format --in-place --recursive Habits Shared HabitsWidget HabitsWatch HabitsTests HabitsUITests
+```
+
+Run unit tests with warnings treated as errors:
+
+```bash
+xcodebuild test \
+  -project Habits.xcodeproj \
+  -scheme Habits \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:HabitsTests \
+  -parallel-testing-enabled NO \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+```
+
+Verify the Release build across iOS, Widget, and Apple Watch targets:
+
+```bash
+xcodebuild build \
+  -project Habits.xcodeproj \
+  -scheme Habits \
+  -configuration Release \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+```
 
 ## License
 
