@@ -21,6 +21,7 @@ struct HomeView: View {
     @State private var isImporting = false
     @State private var pendingImportPayload: HabitsBackupPayload?
     @State private var showingImportChoice = false
+    @State private var importSuccessCount = 0
     @State private var alertMessage: String?
 
     private static let screenBackground = Color(UIColor { traits in
@@ -73,6 +74,11 @@ struct HomeView: View {
                 HabitCalendarView(habit: habit, referenceDate: today)
             }
         }
+        .background(
+            HapticHostBridge()
+                .allowsHitTesting(false)
+        )
+        .sensoryFeedback(.success, trigger: importSuccessCount)
         // New Habit Sheet
         .sheet(isPresented: $showingNewHabitSheet) {
             let nextOrder = (habits.map(\.sortOrder).max() ?? -1) + 1
@@ -416,7 +422,6 @@ struct HomeView: View {
     }
 
     private func applyImport(_ payload: HabitsBackupPayload, mode: BackupImportMode) {
-        HapticFeedbackController.shared.prepareNotification()
         do {
             try BackupManager.apply(
                 payload: payload,
@@ -425,10 +430,9 @@ struct HomeView: View {
                 in: modelContext
             )
             HabitWidgetSync.sync(from: modelContext)
-            HapticFeedbackController.shared.triggerNotification(.success)
+            importSuccessCount += 1
             pendingImportPayload = nil
         } catch {
-            HapticFeedbackController.shared.cancelNotificationPreparation()
             alertMessage = "Could not apply backup: \(error.localizedDescription)"
         }
     }

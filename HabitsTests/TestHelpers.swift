@@ -28,6 +28,6 @@ enum TestCalendar {
 
 @MainActor
 func makeInMemoryContainer() throws -> ModelContainer {
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
+    let config = ModelConfiguration("test-\(UUID().uuidString)", isStoredInMemoryOnly: true)
     return try ModelContainer(for: Habit.self, configurations: config)
 }

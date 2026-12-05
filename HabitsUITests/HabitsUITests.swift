@@ -36,7 +36,7 @@ final class HabitsUITests: XCTestCase {
         XCTAssertTrue(todayCircle.exists)
         XCTAssertEqual(todayCircle.value as? String, "Not completed")
 
-        todayCircle.press(forDuration: 0.35)
+        todayCircle.press(forDuration: 0.45)
 
         let progressOne = app.staticTexts["1/3 wk"]
         XCTAssertTrue(progressOne.waitForExistence(timeout: 3))
@@ -78,13 +78,54 @@ final class HabitsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["0/3 wk"].exists)
 
         // First hold toggles ON
-        todayCircle.press(forDuration: 0.35)
+        todayCircle.press(forDuration: 0.45)
         XCTAssertTrue(app.staticTexts["1/3 wk"].waitForExistence(timeout: 3))
         XCTAssertEqual(todayCircle.value as? String, "Completed")
 
         // Second hold toggles OFF
-        todayCircle.press(forDuration: 0.35)
+        todayCircle.press(forDuration: 0.45)
         XCTAssertTrue(app.staticTexts["0/3 wk"].waitForExistence(timeout: 3))
         XCTAssertEqual(todayCircle.value as? String, "Not completed")
+    }
+
+    @MainActor
+    func testBackgroundForegroundImmediateHoldTogglesHabit() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing"]
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["No habits yet"].waitForExistence(timeout: 5))
+
+        app.buttons["New Habit"].tap()
+        let nameField = app.textFields["e.g., Read 20 pages"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.tap()
+        nameField.typeText("Stretch")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Save"].waitForNonExistence(timeout: 3))
+
+        let todayDay = Calendar.current.component(.day, from: Date())
+        let todayCircle = app.buttons["Day \(todayDay)"]
+        XCTAssertTrue(todayCircle.waitForExistence(timeout: 3))
+
+        // Background and wait deterministically for background/suspended state
+        XCUIDevice.shared.press(.home)
+        let bgExpectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [bgExpectation], timeout: 10), .completed)
+
+        // Return to foreground and immediately hold today's circle
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(todayCircle.waitForExistence(timeout: 5))
+
+        todayCircle.press(forDuration: 0.45)
+        let completedPredicate = NSPredicate(format: "value == %@", "Completed")
+        expectation(for: completedPredicate, evaluatedWith: todayCircle, handler: nil)
+        waitForExpectations(timeout: 3)
     }
 }

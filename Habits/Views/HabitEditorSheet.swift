@@ -11,6 +11,7 @@ struct HabitEditorSheet: View {
     @State private var name: String
     @State private var selectedHex: String
     @State private var targetPerWeek: Int
+    @State private var selectionFeedbackCount = 0
     @FocusState private var isNameFocused: Bool
 
     init(habitToEdit: Habit? = nil, nextSortOrder: Int = 0) {
@@ -79,7 +80,8 @@ struct HabitEditorSheet: View {
                             let swatchColor = HabitPalette.color(for: swatch.hex)
 
                             Button {
-                                HapticFeedbackController.shared.triggerSelection()
+                                guard !isSelected else { return }
+                                selectionFeedbackCount += 1
                                 selectedHex = swatch.hex
                             } label: {
                                 ZStack {
@@ -150,7 +152,6 @@ struct HabitEditorSheet: View {
                 }
             }
             .onAppear {
-                HapticFeedbackController.shared.prepareSelection()
                 if habitToEdit == nil {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         isNameFocused = true
@@ -158,6 +159,7 @@ struct HabitEditorSheet: View {
                 }
             }
         }
+        .sensoryFeedback(.selection, trigger: selectionFeedbackCount)
         .presentationDetents([.height(345), .medium])
         .presentationDragIndicator(.visible)
     }
@@ -166,7 +168,8 @@ struct HabitEditorSheet: View {
     private func scheduleSegment(title: String, value: Int, isWide: Bool) -> some View {
         let isSelected = (targetPerWeek == value)
         Button {
-            HapticFeedbackController.shared.triggerSelection()
+            guard !isSelected else { return }
+            selectionFeedbackCount += 1
             withAnimation(.easeOut(duration: 0.14)) {
                 targetPerWeek = value
             }

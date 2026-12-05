@@ -1,112 +1,129 @@
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 
-/// Abstraction over `UIImpactFeedbackGenerator` so retention, preparation, and intensity can be unit-tested.
+/// Abstraction over `UIImpactFeedbackGenerator` so view binding, preparation, and intensity can be unit-tested.
 @MainActor
 protocol ImpactFeedbackGenerating: AnyObject {
     func prepare()
     func impactOccurred(intensity: CGFloat)
 }
 
-/// Abstraction over `UISelectionFeedbackGenerator` so retention and preparation can be unit-tested.
-@MainActor
-protocol SelectionFeedbackGenerating: AnyObject {
-    func prepare()
-    func selectionChanged()
-}
-
-/// Abstraction over `UINotificationFeedbackGenerator` so retention and preparation can be unit-tested.
-@MainActor
-protocol NotificationFeedbackGenerating: AnyObject {
-    func prepare()
-    func notificationOccurred(_ notificationType: UINotificationFeedbackGenerator.FeedbackType)
-}
-
 extension UIImpactFeedbackGenerator: ImpactFeedbackGenerating {}
-extension UISelectionFeedbackGenerator: SelectionFeedbackGenerating {}
-extension UINotificationFeedbackGenerator: NotificationFeedbackGenerating {}
 
-/// Retains and prepares `UIFeedbackGenerator` instances across interactions so the Taptic Engine
-/// does not drop or soften feedback due to premature deallocation or cold-start latency.
+/// Retains a single view-bound `.rigid` `UIImpactFeedbackGenerator` at intensity `1.0`
+/// and warms up the Taptic Engine on window bind and foreground activation.
 @MainActor
 final class HapticFeedbackController {
-    static let shared = HapticFeedbackController()
+    static let shared = HapticFeedbackController(notificationCenter: .default)
 
     static let dayToggleStyle: UIImpactFeedbackGenerator.FeedbackStyle = .rigid
     static let dayToggleIntensity: CGFloat = 1.0
     /// UIKit keeps a prepared generator warm for roughly 1–2 seconds; re-prepare if older than 1.5s.
     static let preparationFreshnessInterval: TimeInterval = 1.5
 
-    let impactGenerator: any ImpactFeedbackGenerating
-    let selectionGenerator: any SelectionFeedbackGenerating
-    let notificationGenerator: any NotificationFeedbackGenerating
+    private(set) var impactGenerator: (any ImpactFeedbackGenerating)?
+    private(set) weak var boundHostView: UIView?
 
+    private let makeViewBoundGenerator: (UIView) -> any ImpactFeedbackGenerating
+    private let notificationCenter: NotificationCenter?
     private let now: () -> Date
+
+    private nonisolated(unsafe) var observerTokens: [any NSObjectProtocol] = []
     private var lastDayTogglePreparedAt: Date?
-    private var lastSelectionPreparedAt: Date?
-    private var lastNotificationPreparedAt: Date?
 
     init(
         impactGenerator: (any ImpactFeedbackGenerating)? = nil,
-        selectionGenerator: (any SelectionFeedbackGenerating)? = nil,
-        notificationGenerator: (any NotificationFeedbackGenerating)? = nil,
+        makeViewBoundGenerator: ((UIView) -> any ImpactFeedbackGenerating)? = nil,
+        notificationCenter: NotificationCenter? = nil,
         now: @escaping () -> Date = Date.init
     ) {
-        self.impactGenerator = impactGenerator ?? UIImpactFeedbackGenerator(style: Self.dayToggleStyle)
-        self.selectionGenerator = selectionGenerator ?? UISelectionFeedbackGenerator()
-        self.notificationGenerator = notificationGenerator ?? UINotificationFeedbackGenerator()
+        self.impactGenerator = impactGenerator
+        self.makeViewBoundGenerator = makeViewBoundGenerator ?? { view in
+            UIImpactFeedbackGenerator(style: Self.dayToggleStyle, view: view)
+        }
+        self.notificationCenter = notificationCenter
         self.now = now
+
+        if let center = notificationCenter {
+            observerTokens = [
+                observe(UIApplication.didBecomeActiveNotification, on: center) { $0.warmUp() },
+                observe(UIApplication.willResignActiveNotification, on: center) { $0.lastDayTogglePreparedAt = nil }
+            ]
+        }
+    }
+
+    deinit {
+        if let center = notificationCenter {
+            for token in observerTokens {
+                center.removeObserver(token)
+            }
+        }
+    }
+
+    func bindHostView(_ view: UIView) {
+        guard view.window != nil else { return }
+        if boundHostView === view, impactGenerator != nil { return }
+
+        detachCurrentGenerator()
+        boundHostView = view
+        impactGenerator = makeViewBoundGenerator(view)
+        warmUp()
+    }
+
+    func unbindHostView(_ view: UIView) {
+        guard boundHostView === view else { return }
+        detachCurrentGenerator()
     }
 
     func prepareDayToggle() {
+        guard let impactGenerator else { return }
         impactGenerator.prepare()
         lastDayTogglePreparedAt = now()
     }
 
-    func cancelDayTogglePreparation() {
-        lastDayTogglePreparedAt = nil
-    }
-
     func triggerDayToggle() {
-        let currentTime = now()
-        if !isPreparationFresh(lastDayTogglePreparedAt, at: currentTime) {
+        guard let impactGenerator else { return }
+        if !isPreparationFresh(lastDayTogglePreparedAt, at: now()) {
             impactGenerator.prepare()
         }
         impactGenerator.impactOccurred(intensity: Self.dayToggleIntensity)
         lastDayTogglePreparedAt = nil
     }
 
-    func prepareSelection() {
-        selectionGenerator.prepare()
-        lastSelectionPreparedAt = now()
+    // MARK: - Private Helpers
+
+    /// Wakes the Taptic Engine without mutating `lastDayTogglePreparedAt` so cold triggers still prepare defensively.
+    private func warmUp() {
+        impactGenerator?.prepare()
     }
 
-    func triggerSelection() {
-        let currentTime = now()
-        if !isPreparationFresh(lastSelectionPreparedAt, at: currentTime) {
-            selectionGenerator.prepare()
+    private func detachCurrentGenerator() {
+        if let oldInteraction = impactGenerator as? any UIInteraction {
+            (oldInteraction.view ?? boundHostView)?.removeInteraction(oldInteraction)
         }
-        selectionGenerator.selectionChanged()
-        lastSelectionPreparedAt = nil
+        lastDayTogglePreparedAt = nil
+        boundHostView = nil
+        impactGenerator = nil
     }
 
-    func prepareNotification() {
-        notificationGenerator.prepare()
-        lastNotificationPreparedAt = now()
-    }
-
-    func cancelNotificationPreparation() {
-        lastNotificationPreparedAt = nil
-    }
-
-    func triggerNotification(_ type: UINotificationFeedbackGenerator.FeedbackType) {
-        let currentTime = now()
-        if !isPreparationFresh(lastNotificationPreparedAt, at: currentTime) {
-            notificationGenerator.prepare()
+    private func observe(
+        _ name: Notification.Name,
+        on center: NotificationCenter,
+        action: @escaping @MainActor (HapticFeedbackController) -> Void
+    ) -> any NSObjectProtocol {
+        center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    if let self { action(self) }
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    if let self { action(self) }
+                }
+            }
         }
-        notificationGenerator.notificationOccurred(type)
-        lastNotificationPreparedAt = nil
     }
 
     private func isPreparationFresh(_ preparedAt: Date?, at currentTime: Date) -> Bool {
@@ -125,18 +142,14 @@ final class HoldDayCircleCoordinator {
 
     private let haptics: HapticFeedbackController
     private let popDuration: Duration
-    private let sleep: (Duration) async throws -> Void
-    private var popToken: UInt64 = 0
     private var popResetTask: Task<Void, Never>?
 
     init(
         haptics: HapticFeedbackController? = nil,
-        popDuration: Duration = .milliseconds(140),
-        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        popDuration: Duration = .milliseconds(140)
     ) {
         self.haptics = haptics ?? .shared
         self.popDuration = popDuration
-        self.sleep = sleep
     }
 
     func handlePressingChanged(_ pressing: Bool) {
@@ -144,8 +157,6 @@ final class HoldDayCircleCoordinator {
         isPressing = pressing
         if pressing {
             haptics.prepareDayToggle()
-        } else {
-            haptics.cancelDayTogglePreparation()
         }
     }
 
@@ -155,27 +166,71 @@ final class HoldDayCircleCoordinator {
         onToggle()
 
         justPopped = true
-        popToken &+= 1
-        let activeToken = popToken
+        let duration = popDuration
         popResetTask?.cancel()
         popResetTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                try await self.sleep(self.popDuration)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, self.popToken == activeToken else { return }
-            self.justPopped = false
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.justPopped = false
         }
     }
 
     func reset() {
         popResetTask?.cancel()
         popResetTask = nil
-        popToken &+= 1
         isPressing = false
         justPopped = false
-        haptics.cancelDayTogglePreparation()
+    }
+}
+
+/// Persistent host anchor view on `HomeView`'s `NavigationStack` for view-bound `UIImpactFeedbackGenerator`.
+struct HapticHostBridge: UIViewRepresentable {
+    let controller: HapticFeedbackController
+
+    @MainActor
+    init(controller: HapticFeedbackController? = nil) {
+        self.controller = controller ?? .shared
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.controller = controller
+        return view
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        uiView.controller = controller
+        if uiView.window != nil {
+            controller.bindHostView(uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: HostView, coordinator: ()) {
+        uiView.controller?.unbindHostView(uiView)
+    }
+
+    final class HostView: UIView {
+        weak var controller: HapticFeedbackController?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            accessibilityElementsHidden = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                controller?.bindHostView(self)
+            } else {
+                controller?.unbindHostView(self)
+            }
+        }
     }
 }
